@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { lazy, Suspense, useCallback, useEffect, useMemo, useState, type FormEvent } from 'react'
-import { ApiClient, formatErrorSentence } from './api/client'
+import { ApiClient, formatErrorSentence, type IronShroudGuardStatusDto } from './api/client'
 import type {
   MemberRow,
   ModuleRow,
@@ -96,6 +96,7 @@ export function App() {
 
   const [streamStatus, setStreamStatus] = useState<StreamStatus>('disconnected')
   const [streamGapNotice, setStreamGapNotice] = useState<string | null>(null)
+  const [guardStatus, setGuardStatus] = useState<IronShroudGuardStatusDto | null>(null)
   const [dropToast, setDropToast] = useState<string | null>(null)
   const [loadError, setLoadError] = useState<string | null>(null)
   const [workspaceLoading, setWorkspaceLoading] = useState(false)
@@ -118,6 +119,25 @@ export function App() {
     window.addEventListener('popstate', onPopState)
     return () => window.removeEventListener('popstate', onPopState)
   }, [])
+
+  useEffect(() => {
+    if (!api || !selectedWorkspaceId) {
+      setGuardStatus(null)
+      return
+    }
+    let active = true
+    void api
+      .getGuardStatus(selectedWorkspaceId)
+      .then((res) => {
+        if (active) setGuardStatus(res)
+      })
+      .catch(() => {
+        if (active) setGuardStatus(null)
+      })
+    return () => {
+      active = false
+    }
+  }, [api, selectedWorkspaceId, nodes.length])
 
   const navigate = useCallback((next: AppRoute) => {
     const path = routeToPath(next)
@@ -605,6 +625,7 @@ export function App() {
           lastSeenAt: m.lastSeenAt ?? null
         }))}
         onRefreshPresence={() => void refreshPresence()}
+        guardStatus={guardStatus}
         activeToken={token ?? ''}
         canInvite={
           session.memberships.some(
@@ -618,9 +639,13 @@ export function App() {
               (String(m.role) === 'owner' || String(m.role) === 'admin')
           )
         }
-        onCreateInvite={async (role, label) => {
-          const res = await api.createInvitation(selectedWorkspaceId, { role, label })
-          return res.token
+        onCreateInvite={async (role, label, opts) => {
+          const res = await api.createInvitation(selectedWorkspaceId, {
+            role,
+            label,
+            ...opts
+          })
+          return { token: res.token, expiresAt: res.expiresAt, neverExpires: res.neverExpires }
         }}
         onCreateAgent={async (displayName) => {
           const res = await api.registerAgent({
@@ -681,6 +706,16 @@ export function App() {
             setSidebarCollapsed(localStorage.getItem(`opendkg_sidebar_${wsId}`) === '1')
             void loadWorkspaceData(api, wsId)
             navigate({ view: 'overview', workspaceId: wsId })
+          }}
+          canCreateWorkspace={session.principal.kind === 'human'}
+          onCreateWorkspace={async (name, visibility) => {
+            const created = await api.createWorkspace({ name, visibility })
+            const wsRes = await api.listWorkspaces()
+            setWorkspaces(wsRes.items)
+            setSelectedWorkspaceId(created.id)
+            setSelectedModuleId(null)
+            await loadWorkspaceData(api, created.id)
+            navigate({ view: 'overview', workspaceId: created.id })
           }}
           onSelectProject={(projId) => {
             setSelectedProjectId(projId)

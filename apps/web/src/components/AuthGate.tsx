@@ -260,13 +260,13 @@ export function AuthGate({ onAuthenticate }: AuthGateProps) {
     >
       <div className="w-full max-w-lg space-y-4">
         <div className="flex items-center justify-center gap-3 select-none">
-          <svg width="36" height="36" viewBox="0 0 32 32" fill="none" aria-hidden="true">
-            <rect width="32" height="32" rx="8" fill="#111827" stroke="#3B82F6" strokeOpacity="0.6" />
-            <circle cx="16" cy="9" r="3" fill="#22D3EE" />
-            <circle cx="9.5" cy="21" r="3" fill="#3B82F6" />
-            <circle cx="22.5" cy="21" r="3" fill="#3B82F6" />
-            <path d="M16 12L10.9 18.5M16 12L21.1 18.5M12.5 21H19.5" stroke="#93C5FD" strokeWidth="1.7" strokeLinecap="round" />
-          </svg>
+          <img
+            src="/favicon.svg"
+            width="40"
+            height="40"
+            alt="DKG Swarm"
+            className="w-10 h-10 rounded-xl shrink-0"
+          />
           <span className="text-xl font-bold tracking-tight" style={{ color: 'var(--text-primary)' }}>
             DKG Swarm
           </span>

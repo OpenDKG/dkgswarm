@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { useState } from 'react'
+import type { IronShroudGuardStatusDto } from '../api/client'
 import type { StreamStatus } from '../api/ws'
 import { hasOpenDkgDragData, readOpenDkgDragData, type DragItemPayload } from '../lib/dnd'
 import { SearchIcon, SidebarToggleIcon, SunMoonIcon } from './Icons'
@@ -29,8 +30,13 @@ interface TopbarProps {
     lastSeenAt?: string | null
   }>
   onRefreshPresence?: () => void
-  onCreateInvite?: (role: 'member' | 'admin', label: string) => Promise<string>
+  onCreateInvite?: (
+    role: 'member' | 'admin',
+    label: string,
+    opts?: { expiresInHours?: number; expiresInDays?: number; neverExpires?: boolean }
+  ) => Promise<{ token: string; expiresAt?: string; neverExpires?: boolean }>
   onCreateAgent?: (displayName: string) => Promise<{ id: string; displayName: string; token: string }>
+  guardStatus?: IronShroudGuardStatusDto | null
   activeToken?: string
   canInvite?: boolean
   canGoBack?: boolean
@@ -56,12 +62,16 @@ export function Topbar(props: TopbarProps) {
   const [draftDragOver, setDraftDragOver] = useState(false)
   const [presenceOpen, setPresenceOpen] = useState(false)
   const [inviteOpen, setInviteOpen] = useState(false)
+  const [shieldOpen, setShieldOpen] = useState(false)
   const [inviteTab, setInviteTab] = useState<'human' | 'agent'>('human')
   const [inviteRole, setInviteRole] = useState<'member' | 'admin'>('member')
   const [inviteLabel, setInviteLabel] = useState('')
+  const [inviteExpiry, setInviteExpiry] = useState<'1h' | '24h' | '7d' | '30d' | '90d' | '365d' | 'never' | 'custom'>('7d')
+  const [customDays, setCustomDays] = useState('14')
   const [inviteBusy, setInviteBusy] = useState(false)
   const [inviteError, setInviteError] = useState<string | null>(null)
   const [issuedCode, setIssuedCode] = useState<string | null>(null)
+  const [issuedExpiresLabel, setIssuedExpiresLabel] = useState<string>('7 days')
   const [newAgentName, setNewAgentName] = useState('')
   const [issuedAgent, setIssuedAgent] = useState<{ displayName: string; token: string } | null>(null)
   const [copiedId, setCopiedId] = useState<string | null>(null)
@@ -123,13 +133,13 @@ export function Topbar(props: TopbarProps) {
         )}
 
         <nav aria-label="Breadcrumb" className="flex items-center gap-2.5 text-base truncate">
-          <svg width="24" height="24" viewBox="0 0 32 32" fill="none" aria-hidden="true" className="shrink-0">
-            <rect width="32" height="32" rx="8" fill="#111827" stroke="#3B82F6" strokeOpacity="0.6" />
-            <circle cx="16" cy="9" r="3" fill="#22D3EE" />
-            <circle cx="9.5" cy="21" r="3" fill="#3B82F6" />
-            <circle cx="22.5" cy="21" r="3" fill="#3B82F6" />
-            <path d="M16 12L10.9 18.5M16 12L21.1 18.5M12.5 21H19.5" stroke="#93C5FD" strokeWidth="1.8" strokeLinecap="round" />
-          </svg>
+          <img
+            src="/favicon.svg"
+            width="28"
+            height="28"
+            alt="DKG Swarm"
+            className="w-7 h-7 rounded-lg shrink-0"
+          />
           <span className="font-bold tracking-tight truncate">{props.workspaceName}</span>
           {props.workspaceVisibility && (
             <span
@@ -200,12 +210,103 @@ export function Topbar(props: TopbarProps) {
           )}
         </button>
 
+        <div className="relative">
+          <button
+            type="button"
+            onClick={() => {
+              setPresenceOpen(false)
+              setInviteOpen(false)
+              setShieldOpen((v) => !v)
+            }}
+            className="flex items-center gap-1.5 px-3 py-2 rounded-xl border text-xs sm:text-sm font-semibold cursor-pointer whitespace-nowrap"
+            style={{
+              borderColor: 'rgba(16, 185, 129, 0.55)',
+              backgroundColor: shieldOpen ? 'rgba(16, 185, 129, 0.2)' : 'rgba(16, 185, 129, 0.1)',
+              color: 'var(--success)'
+            }}
+            title="IronShroud Guard protects chats and tasks from leaked secrets & Unicode smuggling"
+          >
+            <span>🛡️</span>
+            <span className="hidden lg:inline">IronShroud</span>
+          </button>
+
+          {shieldOpen && (
+            <div
+              className="absolute right-0 mt-2 w-80 max-w-[92vw] rounded-2xl border shadow-2xl p-4 space-y-3 z-50 text-xs"
+              style={{ backgroundColor: 'var(--surface-1)', borderColor: 'var(--border-strong)' }}
+            >
+              <div className="flex items-start justify-between gap-2 border-b pb-2.5" style={{ borderColor: 'var(--border)' }}>
+                <div>
+                  <div className="text-sm font-bold flex items-center gap-1.5" style={{ color: 'var(--success)' }}>
+                    🛡️ IronShroud Guard Active
+                  </div>
+                  <div className="mt-0.5 leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
+                    Server-side screening blocks leaked keys/tokens, strips hidden Unicode smuggling, and flags prompt injection.
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShieldOpen(false)}
+                  className="px-2 py-0.5 rounded border text-xs cursor-pointer"
+                  style={{ borderColor: 'var(--border)', color: 'var(--text-secondary)' }}
+                >
+                  ✕
+                </button>
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <div className="rounded-xl border p-2.5" style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)' }}>
+                  <div className="text-lg font-bold" style={{ color: 'var(--text-primary)' }}>
+                    {props.guardStatus?.screenedMessages ?? 0}
+                  </div>
+                  <div style={{ color: 'var(--text-secondary)' }}>Messages screened</div>
+                </div>
+                <div className="rounded-xl border p-2.5" style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)' }}>
+                  <div className="text-lg font-bold" style={{ color: 'var(--success)' }}>
+                    {props.guardStatus?.secretsBlocked ?? 0}
+                  </div>
+                  <div style={{ color: 'var(--text-secondary)' }}>Secrets blocked</div>
+                </div>
+                <div className="rounded-xl border p-2.5" style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)' }}>
+                  <div className="text-lg font-bold" style={{ color: 'var(--accent)' }}>
+                    {props.guardStatus?.promotedIdeas ?? 0}
+                  </div>
+                  <div style={{ color: 'var(--text-secondary)' }}>Traceable ideas</div>
+                </div>
+                <div className="rounded-xl border p-2.5" style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)' }}>
+                  <div className="text-lg font-bold" style={{ color: 'var(--warning)' }}>
+                    {props.guardStatus?.unicodeSanitized ?? 0}
+                  </div>
+                  <div style={{ color: 'var(--text-secondary)' }}>Smuggling stripped</div>
+                </div>
+              </div>
+              <div className="rounded-xl border p-2.5 space-y-1.5" style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)' }}>
+                <div className="font-semibold" style={{ color: 'var(--text-primary)' }}>
+                  Protect your own device &amp; AI coding tools
+                </div>
+                <p className="leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
+                  Add local firewall, private DNS, and MCP safety checks with <strong>IronShroud</strong> (formerly Axiom) on Windows x64, plus Linux/macOS previews and headless CLI.
+                </p>
+                <a
+                  href={props.guardStatus?.desktopUrl || 'https://opendkg.org/ironshroud/'}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center justify-center w-full py-1.5 rounded-lg font-semibold text-white"
+                  style={{ backgroundColor: 'var(--success)' }}
+                >
+                  Open IronShroud Desktop &amp; CLI ↗
+                </a>
+              </div>
+            </div>
+          )}
+        </div>
+
         {props.onCreateInvite && (
           <div className="relative">
             <button
               type="button"
               onClick={() => {
                 setPresenceOpen(false)
+                setShieldOpen(false)
                 setInviteOpen((v) => !v)
               }}
               className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl border text-sm font-semibold cursor-pointer whitespace-nowrap"
@@ -300,6 +401,40 @@ export function Topbar(props: TopbarProps) {
                             style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
                           />
                         </div>
+                        <div className="flex items-center gap-1.5">
+                          <label htmlFor="topbar-invite-expiry" className="text-xs shrink-0" style={{ color: 'var(--text-secondary)' }}>
+                            Expires:
+                          </label>
+                          <select
+                            id="topbar-invite-expiry"
+                            value={inviteExpiry}
+                            onChange={(e) => setInviteExpiry(e.target.value as typeof inviteExpiry)}
+                            aria-label="Invite expiration"
+                            className="flex-1 rounded-[6px] border px-2 py-1 text-xs"
+                            style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+                          >
+                            <option value="1h">1 hour</option>
+                            <option value="24h">24 hours</option>
+                            <option value="7d">7 days</option>
+                            <option value="30d">30 days</option>
+                            <option value="90d">90 days</option>
+                            <option value="365d">1 year</option>
+                            <option value="never">Never expires</option>
+                            <option value="custom">Custom days…</option>
+                          </select>
+                          {inviteExpiry === 'custom' && (
+                            <input
+                              type="number"
+                              min={1}
+                              max={3650}
+                              value={customDays}
+                              onChange={(e) => setCustomDays(e.target.value)}
+                              aria-label="Custom expiration days"
+                              className="w-16 rounded-[6px] border px-2 py-1 text-xs"
+                              style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+                            />
+                          )}
+                        </div>
                         <button
                           type="button"
                           disabled={inviteBusy}
@@ -307,8 +442,31 @@ export function Topbar(props: TopbarProps) {
                             setInviteBusy(true)
                             setInviteError(null)
                             try {
-                              const code = await props.onCreateInvite!(inviteRole, inviteLabel.trim())
-                              setIssuedCode(code)
+                              const opts =
+                                inviteExpiry === 'never'
+                                  ? { neverExpires: true }
+                                  : inviteExpiry === '1h'
+                                    ? { expiresInHours: 1 }
+                                    : inviteExpiry === '24h'
+                                      ? { expiresInHours: 24 }
+                                      : inviteExpiry === '7d'
+                                        ? { expiresInDays: 7 }
+                                        : inviteExpiry === '30d'
+                                          ? { expiresInDays: 30 }
+                                          : inviteExpiry === '90d'
+                                            ? { expiresInDays: 90 }
+                                            : inviteExpiry === '365d'
+                                              ? { expiresInDays: 365 }
+                                              : { expiresInDays: Math.min(Math.max(1, Math.round(Number(customDays) || 7)), 3650) }
+                              const res = await props.onCreateInvite!(inviteRole, inviteLabel.trim(), opts)
+                              setIssuedCode(res.token)
+                              setIssuedExpiresLabel(
+                                res.neverExpires || res.expiresAt?.startsWith('9999-')
+                                  ? 'never expires'
+                                  : res.expiresAt
+                                    ? `valid until ${new Date(res.expiresAt).toLocaleString()}`
+                                    : 'ready'
+                              )
                               setInviteLabel('')
                             } catch (err) {
                               setInviteError(err instanceof Error ? err.message : 'Failed to create invite.')
@@ -336,7 +494,7 @@ export function Topbar(props: TopbarProps) {
                           style={{ borderColor: 'var(--success)', backgroundColor: 'var(--surface-2)' }}
                         >
                           <div className="text-xs font-semibold" style={{ color: 'var(--success)' }}>
-                            🎟️ Reusable link (valid 7 days for whole team):
+                            🎟️ Reusable link ({issuedExpiresLabel}):
                           </div>
                           <div className="font-mono text-xs break-all p-1.5 rounded border" style={{ borderColor: 'var(--border)', backgroundColor: 'var(--surface-1)' }}>
                             {inviteLink}

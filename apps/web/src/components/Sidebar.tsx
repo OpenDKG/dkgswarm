@@ -34,6 +34,8 @@ interface SidebarProps {
   sidekickChatOpen?: boolean
   onToggleSidekickChat?: () => void
   onSelectWorkspace: (workspaceId: string) => void
+  onCreateWorkspace?: (name: string, visibility: 'private' | 'public') => Promise<void>
+  canCreateWorkspace?: boolean
   onSelectProject: (projectId: string) => void
   onSelectModule: (moduleId: string | null) => void
   onNavigate: (route: AppRoute) => void
@@ -45,6 +47,11 @@ const DROPPABLE_TABS = new Set(['board', 'page', 'documents', 'notes', 'notebook
 export function Sidebar(props: SidebarProps) {
   const { collapsed } = props
   const [dragTargetTab, setDragTargetTab] = useState<string | null>(null)
+  const [creatingWs, setCreatingWs] = useState(false)
+  const [newWsName, setNewWsName] = useState('')
+  const [newWsVis, setNewWsVis] = useState<'private' | 'public'>('private')
+  const [newWsBusy, setNewWsBusy] = useState(false)
+  const [newWsErr, setNewWsErr] = useState<string | null>(null)
 
   const navItems: {
     id: string
@@ -193,12 +200,27 @@ export function Sidebar(props: SidebarProps) {
         borderColor: 'var(--border)'
       }}
     >
-      {!collapsed && (!props.simpleMode || props.workspaces.length > 1) && (
+      {!collapsed && (
         <div className="p-3.5 border-b space-y-2.5" style={{ borderColor: 'var(--border)' }}>
           <div>
-            <label htmlFor="ws-select" className="block text-xs font-semibold uppercase tracking-wider mb-1" style={{ color: 'var(--text-disabled)' }}>
-              Workspace
-            </label>
+            <div className="flex items-center justify-between gap-2 mb-1">
+              <label htmlFor="ws-select" className="text-xs font-semibold uppercase tracking-wider" style={{ color: 'var(--text-disabled)' }}>
+                Workspace
+              </label>
+              {props.onCreateWorkspace && props.canCreateWorkspace !== false && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCreatingWs((v) => !v)
+                    setNewWsErr(null)
+                  }}
+                  className="text-xs font-semibold px-2 py-0.5 rounded-md border cursor-pointer hover:opacity-85"
+                  style={{ borderColor: 'var(--border)', color: 'var(--accent)', backgroundColor: 'var(--surface-2)' }}
+                >
+                  {creatingWs ? 'Cancel' : '+ New'}
+                </button>
+              )}
+            </div>
             <select
               id="ws-select"
               value={props.selectedWorkspaceId}
@@ -208,10 +230,72 @@ export function Sidebar(props: SidebarProps) {
             >
               {props.workspaces.map((ws) => (
                 <option key={ws.id} value={ws.id}>
+                  {ws.visibility === 'public' ? '🌐 ' : '🔒 '}
                   {ws.name}
                 </option>
               ))}
             </select>
+            {creatingWs && props.onCreateWorkspace && (
+              <form
+                onSubmit={async (e) => {
+                  e.preventDefault()
+                  const trimmed = newWsName.trim()
+                  if (trimmed.length < 2) {
+                    setNewWsErr('Enter at least 2 characters.')
+                    return
+                  }
+                  setNewWsBusy(true)
+                  setNewWsErr(null)
+                  try {
+                    await props.onCreateWorkspace!(trimmed, newWsVis)
+                    setNewWsName('')
+                    setCreatingWs(false)
+                  } catch (err) {
+                    setNewWsErr(err instanceof Error ? err.message : 'Failed to create workspace.')
+                  } finally {
+                    setNewWsBusy(false)
+                  }
+                }}
+                className="mt-2 p-2.5 rounded-xl border space-y-2"
+                style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)' }}
+              >
+                <div className="text-xs font-semibold">New Personal Workspace</div>
+                <input
+                  type="text"
+                  value={newWsName}
+                  onChange={(e) => setNewWsName(e.target.value)}
+                  placeholder="Workspace name…"
+                  aria-label="New workspace name"
+                  className="w-full rounded-lg border px-2.5 py-1.5 text-xs"
+                  style={{ backgroundColor: 'var(--surface-1)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+                />
+                <div className="flex items-center gap-1.5">
+                  <select
+                    value={newWsVis}
+                    onChange={(e) => setNewWsVis(e.target.value as 'private' | 'public')}
+                    aria-label="New workspace visibility"
+                    className="flex-1 rounded-lg border px-2 py-1 text-xs"
+                    style={{ backgroundColor: 'var(--surface-1)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+                  >
+                    <option value="private">🔒 Private (Only me / invite)</option>
+                    <option value="public">🌐 Public</option>
+                  </select>
+                  <button
+                    type="submit"
+                    disabled={newWsBusy}
+                    className="px-2.5 py-1 rounded-lg text-xs font-semibold text-white cursor-pointer disabled:opacity-50"
+                    style={{ backgroundColor: 'var(--accent)' }}
+                  >
+                    {newWsBusy ? '…' : 'Create'}
+                  </button>
+                </div>
+                {newWsErr && (
+                  <div className="text-xs" style={{ color: 'var(--danger)' }}>
+                    {newWsErr}
+                  </div>
+                )}
+              </form>
+            )}
           </div>
 
           {!props.simpleMode && props.projects.length > 0 && (

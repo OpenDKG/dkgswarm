@@ -697,10 +697,75 @@ export function ContextDrawer(props: ContextDrawerProps) {
             {!provenance ? (
               <p style={{ color: 'var(--text-secondary)' }}>Loading provenance snapshot…</p>
             ) : (
-              <div
-                className="rounded-[10px] border p-3 space-y-2"
-                style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)' }}
-              >
+              <div className="space-y-2.5">
+                {(() => {
+                  const metaOrigin =
+                    node.meta && typeof node.meta.origin === 'object' && node.meta.origin
+                      ? (node.meta.origin as {
+                          originatorName?: string
+                          originatorKind?: string
+                          groupName?: string
+                          originatedAt?: string
+                          contentHash?: string
+                          ledgerHash?: string | null
+                        })
+                      : null
+                  const origin = provenance.origin ?? metaOrigin
+                  if (!origin) return null
+                  return (
+                    <div
+                      className="rounded-[10px] border p-3 space-y-1.5"
+                      style={{ backgroundColor: 'rgba(34, 211, 238, 0.07)', borderColor: 'rgba(34, 211, 238, 0.4)' }}
+                    >
+                      <div className="font-semibold text-xs" style={{ color: 'var(--cyan)' }}>
+                        💡 Traceable Idea Origin &amp; Hash Chain
+                      </div>
+                      <div>
+                        <span style={{ color: 'var(--text-secondary)' }}>Original author:</span>{' '}
+                        <strong>{origin.originatorName || 'Unknown'}</strong> ({origin.originatorKind || 'human'})
+                      </div>
+                      <div>
+                        <span style={{ color: 'var(--text-secondary)' }}>Source room:</span>{' '}
+                        <strong>#{origin.groupName || 'general'}</strong>
+                      </div>
+                      {origin.originatedAt && (
+                        <div>
+                          <span style={{ color: 'var(--text-secondary)' }}>Originated:</span>{' '}
+                          {new Date(origin.originatedAt).toLocaleString()}
+                        </div>
+                      )}
+                      {origin.contentHash && (
+                        <div className="break-all">
+                          <span style={{ color: 'var(--text-secondary)' }}>Content SHA-256:</span>{' '}
+                          <code className="font-mono text-[11px]">{origin.contentHash}</code>
+                        </div>
+                      )}
+                      {origin.ledgerHash && (
+                        <div className="break-all">
+                          <span style={{ color: 'var(--text-secondary)' }}>Origin Ledger Hash:</span>{' '}
+                          <code className="font-mono text-[11px]">{origin.ledgerHash}</code>
+                        </div>
+                      )}
+                      {provenance.ledgerEvents && provenance.ledgerEvents.length > 0 && (
+                        <div className="pt-1.5 border-t space-y-1" style={{ borderColor: 'rgba(34, 211, 238, 0.25)' }}>
+                          <div className="font-semibold text-[11px]" style={{ color: 'var(--text-secondary)' }}>
+                            Chained Audit Events ({provenance.ledgerEvents.length})
+                          </div>
+                          {provenance.ledgerEvents.slice(0, 6).map((ev) => (
+                            <div key={ev.id} className="text-[11px] leading-snug">
+                              <span className="font-mono" style={{ color: 'var(--cyan)' }}>{ev.action}</span> · {ev.actorName}{' '}
+                              <span style={{ color: 'var(--text-disabled)' }}>#{ev.eventHash.slice(0, 8)}</span>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )
+                })()}
+                <div
+                  className="rounded-[10px] border p-3 space-y-2"
+                  style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)' }}
+                >
                 {provenanceSubtab === 'revision' && (
                   <>
                     <div>
@@ -837,6 +902,7 @@ export function ContextDrawer(props: ContextDrawerProps) {
                     </div>
                   </>
                 )}
+              </div>
               </div>
             )}
           </div>

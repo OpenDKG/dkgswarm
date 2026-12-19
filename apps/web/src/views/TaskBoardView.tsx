@@ -574,6 +574,33 @@ export function TaskBoardView(props: TaskBoardViewProps) {
                         )}
                       </div>
                       {(() => {
+                        const origin =
+                          task.meta.origin && typeof task.meta.origin === 'object'
+                            ? (task.meta.origin as { originatorName?: string; contentHash?: string; groupName?: string })
+                            : null
+                        if (!origin) return null
+                        const hashShort = typeof origin.contentHash === 'string' ? origin.contentHash.slice(0, 8) : ''
+                        return (
+                          <button
+                            type="button"
+                            onClick={() => props.onOpenDrawer(task, 'provenance')}
+                            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border text-xs font-medium cursor-pointer max-w-full"
+                            style={{
+                              borderColor: 'rgba(34, 211, 238, 0.45)',
+                              backgroundColor: 'rgba(34, 211, 238, 0.08)',
+                              color: 'var(--cyan)'
+                            }}
+                            title={`Originated in #${origin.groupName || 'general'} — click to view hash chain`}
+                          >
+                            <span>💡</span>
+                            <span className="truncate">
+                              Original idea by {origin.originatorName || 'Member'}
+                              {hashShort ? ` · #${hashShort}` : ''}
+                            </span>
+                          </button>
+                        )
+                      })()}
+                      {(() => {
                         const activeOwnerId =
                           task.leaseOwner ||
                           (typeof task.meta.assignee === 'string' && task.meta.assignee ? task.meta.assignee : null)

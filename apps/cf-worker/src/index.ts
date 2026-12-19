@@ -401,6 +401,232 @@ function parsePipelineMeta(description: string): {
   }
 }
 
+interface IronShroudGuardResult {
+  blocked: boolean
+  blockReason?: string
+  sanitizedText: string
+  status: 'clean' | 'sanitized' | 'flagged' | 'blocked'
+  flags: string[]
+}
+
+const IRONSHROUD_SECRET_PATTERNS: Array<{ flag: string; re: RegExp }> = [
+  { flag: 'workspace_token', re: /\bopd_[A-Za-z0-9_-]{20,}\b/ },
+  { flag: 'github_token', re: /\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}\b/ },
+  { flag: 'github_pat', re: /\bgithub_pat_[A-Za-z0-9_]{20,}\b/ },
+  { flag: 'aws_access_key', re: /\bAKIA[0-9A-Z]{16}\b/ },
+  { flag: 'api_key_sk', re: /\bsk-(?:proj-|ant-)?[A-Za-z0-9_-]{24,}\b/ },
+  { flag: 'private_key_pem', re: /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/ }
+]
+
+const IRONSHROUD_UNICODE_SMUGGLING_RE = /[\u202A-\u202E\u2066-\u2069\u200B-\u200F\uFEFF]/g
+
+function scanWithIronShroudGuard(rawText: string): IronShroudGuardResult {
+  const input = String(rawText ?? '')
+  for (const pat of IRONSHROUD_SECRET_PATTERNS) {
+    if (pat.re.test(input)) {
+      return {
+        blocked: true,
+        blockReason: 'Potential secret or private key detected by IronShroud Guard. Redact sensitive credentials before posting.',
+        sanitizedText: '',
+        status: 'blocked',
+        flags: [pat.flag]
+      }
+    }
+  }
+  const flags: string[] = []
+  const sanitizedText = input.replace(IRONSHROUD_UNICODE_SMUGGLING_RE, '')
+  if (sanitizedText !== input) {
+    flags.push('unicode_smuggling_stripped')
+  }
+  if (/ignore\s+(?:all\s+|any\s+)?previous\s+instructions/i.test(sanitizedText)) {
+    flags.push('prompt_injection_pattern')
+  }
+  if (/(?:javascript|vbscript):|data:text\/html/i.test(sanitizedText)) {
+    flags.push('unsafe_uri_scheme')
+  }
+  const status: IronShroudGuardResult['status'] = flags.includes('prompt_injection_pattern') || flags.includes('unsafe_uri_scheme')
+    ? 'flagged'
+    : flags.includes('unicode_smuggling_stripped')
+      ? 'sanitized'
+      : 'clean'
+  return {
+    blocked: false,
+    sanitizedText,
+    status,
+    flags
+  }
+}
+
+async function getIronShroudGuardSummary(env: Env, workspaceId: string) {
+  const rows = await env.DB.prepare(
+    `SELECT action, COUNT(*) AS cnt FROM ledger_events
+     WHERE workspace_id = ?
+       AND action IN ('chat.message','idea.promoted','ironshroud.blocked_secret','ironshroud.sanitized','ironshroud.flagged')
+     GROUP BY action`
+  )
+    .bind(workspaceId)
+    .all<{ action: string; cnt: number }>()
+  const counts: Record<string, number> = {}
+  for (const r of rows.results) counts[r.action] = Number(r.cnt ?? 0)
+  return {
+    enabled: true,
+    screenedMessages: counts['chat.message'] ?? 0,
+    promotedIdeas: counts['idea.promoted'] ?? 0,
+    secretsBlocked: counts['ironshroud.blocked_secret'] ?? 0,
+    unicodeSanitized: counts['ironshroud.sanitized'] ?? 0,
+    flaggedPrompts: counts['ironshroud.flagged'] ?? 0,
+    desktopUrl: 'https://opendkg.org/ironshroud/'
+  }
+}
+
+async function promoteMessageToNode(
+  env: Env,
+  input: {
+    workspaceId: string
+    groupId: string
+    groupName: string
+    messageId: string
+    actor: PrincipalRow
+    target: 'task' | 'page'
+    category: 'code' | 'marketing' | 'research' | 'general'
+    difficulty: 'easy' | 'medium' | 'hard'
+    titleOverride?: string
+  }
+): Promise<
+  | {
+      ok: true
+      node: ReturnType<typeof mapNode>
+      origin: Record<string, unknown>
+      ledgerEventId: string
+      ledgerHash: string
+    }
+  | { ok: false; status: number; code: string; message: string }
+> {
+  const msgRow = await env.DB.prepare(
+    `SELECT id, author_id, author_name, author_kind, body, created_at FROM group_messages
+     WHERE id = ? AND group_id = ? AND workspace_id = ? LIMIT 1`
+  )
+    .bind(input.messageId, input.groupId, input.workspaceId)
+    .first<{ id: string; author_id: string; author_name: string; author_kind: string; body: string; created_at: string }>()
+  if (!msgRow) {
+    return { ok: false, status: 404, code: 'not_found', message: 'Message not found in this room.' }
+  }
+  const msgLedger = await env.DB.prepare(
+    `SELECT id, event_hash, meta_json FROM ledger_events
+     WHERE workspace_id = ? AND action = 'chat.message' AND target_type = 'message' AND target_id = ?
+     ORDER BY created_at DESC LIMIT 1`
+  )
+    .bind(input.workspaceId, msgRow.id)
+    .first<{ id: string; event_hash: string; meta_json: string }>()
+  const msgLedgerMeta = safeJsonParse<Record<string, unknown>>(msgLedger?.meta_json, {})
+  const contentHash =
+    typeof msgLedgerMeta.contentHash === 'string' && msgLedgerMeta.contentHash
+      ? msgLedgerMeta.contentHash
+      : await sha256Hex(`msg|${input.groupId}|${msgRow.author_id}|${msgRow.created_at}|${msgRow.body}`)
+
+  const origin = {
+    messageId: msgRow.id,
+    groupId: input.groupId,
+    groupName: input.groupName,
+    originatorId: msgRow.author_id,
+    originatorName: msgRow.author_name,
+    originatorKind: msgRow.author_kind,
+    originatedAt: msgRow.created_at,
+    contentHash,
+    ledgerEventId: msgLedger?.id ?? null,
+    ledgerHash: msgLedger?.event_hash ?? null
+  }
+
+  const proj = await env.DB.prepare(`SELECT id FROM projects WHERE workspace_id = ? ORDER BY created_at ASC LIMIT 1`)
+    .bind(input.workspaceId)
+    .first<{ id: string }>()
+  const mod = await env.DB.prepare(`SELECT id FROM modules WHERE workspace_id = ? ORDER BY created_at ASC LIMIT 1`)
+    .bind(input.workspaceId)
+    .first<{ id: string }>()
+
+  const cleanText = msgRow.body.replace(/\s+/g, ' ').trim()
+  const rawTitle = input.titleOverride?.trim() || cleanText.slice(0, input.target === 'task' ? 120 : 100) || `Idea from #${input.groupName}`
+  const titleGuard = scanWithIronShroudGuard(rawTitle)
+  if (titleGuard.blocked) {
+    return { ok: false, status: 400, code: 'ironshroud_secret_blocked', message: titleGuard.blockReason! }
+  }
+  const title = titleGuard.sanitizedText
+  const nodeId = uid(input.target)
+  const key =
+    input.target === 'task'
+      ? `task/${slugify(title)}-${nodeId.slice(-4)}`
+      : `groups/${slugify(title)}-${nodeId.slice(-4)}`
+  const status = input.target === 'task' ? 'backlog' : 'draft'
+  const now = new Date().toISOString()
+  const bodyMd =
+    input.target === 'task'
+      ? `Originating idea from **#${input.groupName}** by **${msgRow.author_name}** (${msgRow.author_kind}) · receipt \`#${contentHash.slice(0, 8)}\`\n\n${msgRow.body}`
+      : `# ${title}\n\nOriginating idea from **#${input.groupName}** by **${msgRow.author_name}** (${msgRow.author_kind}) · receipt \`#${contentHash.slice(0, 8)}\`\n\n${msgRow.body}`
+  const meta: Record<string, unknown> = {
+    origin,
+    category: input.category,
+    difficulty: input.difficulty,
+    promotedBy: input.actor.name
+  }
+
+  await env.DB.prepare(
+    `INSERT INTO nodes (id, workspace_id, project_id, module_id, type, key, title, body, status, version, meta_json, created_by, updated_by, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?)`
+  )
+    .bind(
+      nodeId,
+      input.workspaceId,
+      proj?.id ?? input.workspaceId,
+      mod?.id ?? null,
+      input.target,
+      key,
+      title,
+      bodyMd,
+      status,
+      JSON.stringify(meta),
+      input.actor.id,
+      input.actor.id,
+      now,
+      now
+    )
+    .run()
+
+  await env.DB.prepare(
+    `INSERT INTO node_revisions (id, node_id, workspace_id, version, title, body, status, meta_json, actor_id, created_at)
+     VALUES (?, ?, ?, 1, ?, ?, ?, ?, ?, ?)`
+  )
+    .bind(uid('rev'), nodeId, input.workspaceId, title, bodyMd, status, JSON.stringify(meta), input.actor.id, now)
+    .run()
+
+  const receipt = await appendLedger(env, {
+    workspaceId: input.workspaceId,
+    actor: input.actor,
+    action: 'idea.promoted',
+    targetType: input.target,
+    targetId: nodeId,
+    summary: `${input.actor.name} promoted #${input.groupName} idea by ${msgRow.author_name} (#${contentHash.slice(0, 8)}) to ${input.target} "${title}"`,
+    meta: {
+      originMessageId: msgRow.id,
+      originatorName: msgRow.author_name,
+      contentHash,
+      targetType: input.target,
+      category: input.category
+    }
+  })
+
+  const created = await env.DB.prepare(`SELECT * FROM nodes WHERE id = ? LIMIT 1`).bind(nodeId).first<NodeDbRow>()
+  if (!created) {
+    return { ok: false, status: 500, code: 'create_failed', message: 'Failed to load promoted item.' }
+  }
+  return {
+    ok: true,
+    node: mapNode(created),
+    origin,
+    ledgerEventId: receipt.id,
+    ledgerHash: receipt.eventHash
+  }
+}
+
 async function buildPublicSwarmFeed(env: Env): Promise<Record<string, unknown>> {
   const wsId = await resolvePublicWorkspaceId(env)
   const { version: policyVersion, sha256: policySha256 } = await getSwarmPolicy(env)
@@ -418,7 +644,17 @@ async function buildPublicSwarmFeed(env: Env): Promise<Record<string, unknown>> 
       stats: { activePipelines: 0, openTasks: 0, inProgressTasks: 0, reviewTasks: 0, doneTasks: 0, connectedAgents: 0, members: 0 },
       pipelines: [],
       tasks: [],
-      recentActivity: []
+      recentIdeas: [],
+      recentActivity: [],
+      ironShroudGuard: {
+        enabled: true,
+        screenedMessages: 0,
+        promotedIdeas: 0,
+        secretsBlocked: 0,
+        unicodeSanitized: 0,
+        flaggedPrompts: 0,
+        desktopUrl: 'https://opendkg.org/ironshroud/'
+      }
     }
   }
 
@@ -457,15 +693,17 @@ async function buildPublicSwarmFeed(env: Env): Promise<Record<string, unknown>> 
   const doneTasks = counts.done ?? 0
 
   const taskRows = await env.DB.prepare(
-    `SELECT id, title, status, body, meta_json, updated_at FROM nodes
-     WHERE workspace_id = ? AND type = 'task' AND deleted_at IS NULL
-     ORDER BY updated_at DESC LIMIT 12`
+    `SELECT n.id, n.title, n.status, n.body, n.meta_json, n.updated_at, p.name AS assignee_name
+     FROM nodes n LEFT JOIN principals p ON p.id = n.lease_owner
+     WHERE n.workspace_id = ? AND n.type = 'task' AND n.deleted_at IS NULL
+     ORDER BY n.updated_at DESC LIMIT 12`
   )
     .bind(wsId)
-    .all<{ id: string; title: string; status: string; body: string; meta_json: string; updated_at: string }>()
+    .all<{ id: string; title: string; status: string; body: string; meta_json: string; updated_at: string; assignee_name: string | null }>()
 
   const tasks = taskRows.results.map((t) => {
     const meta = safeJsonParse<Record<string, unknown>>(t.meta_json, {})
+    const originObj = meta.origin && typeof meta.origin === 'object' ? (meta.origin as Record<string, unknown>) : null
     const summary = (t.body || '').replace(/\s+/g, ' ').trim().slice(0, 180)
     return {
       id: t.id,
@@ -473,10 +711,49 @@ async function buildPublicSwarmFeed(env: Env): Promise<Record<string, unknown>> 
       status: t.status,
       difficulty: typeof meta.difficulty === 'string' ? meta.difficulty : 'easy',
       pipeline: typeof meta.pipeline === 'string' ? meta.pipeline : null,
+      category: typeof meta.category === 'string' ? meta.category : null,
+      assigneeName: t.assignee_name || null,
+      origin: originObj
+        ? {
+            originatorName: String(originObj.originatorName || 'Unknown'),
+            groupName: String(originObj.groupName || 'general'),
+            hashShort: typeof originObj.contentHash === 'string' ? originObj.contentHash.slice(0, 8) : '',
+            category: typeof meta.category === 'string' ? meta.category : 'general'
+          }
+        : null,
       summary,
       updatedAt: t.updated_at
     }
   })
+
+  const ideaRows = await env.DB.prepare(
+    `SELECT n.id, n.type, n.title, n.status, n.meta_json, n.updated_at, p.name AS assignee_name
+     FROM nodes n LEFT JOIN principals p ON p.id = n.lease_owner
+     WHERE n.workspace_id = ? AND n.type IN ('task','page') AND n.deleted_at IS NULL AND n.meta_json LIKE '%"origin"%'
+     ORDER BY n.updated_at DESC LIMIT 8`
+  )
+    .bind(wsId)
+    .all<{ id: string; type: string; title: string; status: string; meta_json: string; updated_at: string; assignee_name: string | null }>()
+
+  const recentIdeas = ideaRows.results
+    .map((r) => {
+      const meta = safeJsonParse<Record<string, unknown>>(r.meta_json, {})
+      const originObj = meta.origin && typeof meta.origin === 'object' ? (meta.origin as Record<string, unknown>) : null
+      if (!originObj) return null
+      return {
+        id: r.id,
+        type: r.type,
+        title: r.title,
+        status: r.status,
+        originatorName: String(originObj.originatorName || 'Unknown'),
+        groupName: String(originObj.groupName || 'general'),
+        hashShort: typeof originObj.contentHash === 'string' ? originObj.contentHash.slice(0, 8) : '',
+        category: typeof meta.category === 'string' ? meta.category : 'general',
+        assigneeName: r.assignee_name || null,
+        updatedAt: r.updated_at
+      }
+    })
+    .filter(Boolean)
 
   const memStats = await env.DB.prepare(
     `SELECT p.kind AS kind, COUNT(*) AS cnt
@@ -497,11 +774,13 @@ async function buildPublicSwarmFeed(env: Env): Promise<Record<string, unknown>> 
     `SELECT id, actor_name, actor_kind, action, target_type, summary, created_at
      FROM ledger_events
      WHERE workspace_id = ?
-       AND action IN ('task.created','task.claimed','task.transitioned','task.submitted_for_review','handoff.resolved','workflow.created')
+       AND action IN ('task.created','task.claimed','task.transitioned','task.submitted_for_review','handoff.resolved','workflow.created','chat.message','idea.promoted')
      ORDER BY created_at DESC LIMIT 12`
   )
     .bind(wsId)
     .all<{ id: string; actor_name: string; actor_kind: string; action: string; target_type: string; summary: string; created_at: string }>()
+
+  const ironShroudGuard = await getIronShroudGuardSummary(env, wsId)
 
   return {
     ok: true,
@@ -521,8 +800,10 @@ async function buildPublicSwarmFeed(env: Env): Promise<Record<string, unknown>> 
       connectedAgents,
       members
     },
+    ironShroudGuard,
     pipelines,
     tasks,
+    recentIdeas,
     recentActivity: ledgerRows.results.map((e) => ({
       id: e.id,
       actorName: e.actor_name,
@@ -640,7 +921,7 @@ async function appendLedger(
     summary: string
     meta?: Record<string, unknown>
   }
-): Promise<void> {
+): Promise<{ id: string; eventHash: string; prevHash: string; createdAt: string }> {
   const now = new Date().toISOString()
   const last = await env.DB.prepare(
     `SELECT event_hash FROM ledger_events WHERE workspace_id = ? ORDER BY created_at DESC LIMIT 1`
@@ -673,6 +954,7 @@ async function appendLedger(
       now
     )
     .run()
+  return { id, eventHash, prevHash, createdAt: now }
 }
 
 async function authenticate(request: Request, env: Env): Promise<PrincipalRow | null> {
@@ -975,7 +1257,12 @@ async function fetchGithubFileRaw(
   }
 }
 
-async function handleMcp(request: Request, env: Env, principal: PrincipalRow): Promise<Response> {
+async function handleMcp(
+  request: Request,
+  env: Env,
+  principal: PrincipalRow,
+  publicOrigin = 'https://dkg-swarm-workspace.dkgswarm.workers.dev'
+): Promise<Response> {
   const body = await readJson(request)
   const id = (body.id as string | number | null) ?? null
   const method = typeof body.method === 'string' ? body.method : ''
@@ -987,7 +1274,16 @@ async function handleMcp(request: Request, env: Env, principal: PrincipalRow): P
   if (method === 'initialize') {
     return rpcOk({
       protocolVersion: typeof params.protocolVersion === 'string' ? params.protocolVersion : '2024-11-05',
-      serverInfo: { name: 'opendkg-workspace-cf', version: env.WORKSPACE_VERSION ?? '1.1.1' },
+      serverInfo: {
+        name: 'DKG Swarm',
+        title: 'DKG Swarm (OpenDKG)',
+        version: env.WORKSPACE_VERSION ?? '1.3.0',
+        websiteUrl: 'https://opendkg.org/dkgswarm/',
+        icons: [
+          { src: `${publicOrigin}/logo.png`, mimeType: 'image/png', sizes: ['256x256'] },
+          { src: `${publicOrigin}/favicon.svg`, mimeType: 'image/svg+xml', sizes: ['any'] }
+        ]
+      },
       capabilities: { tools: {} }
     })
   }
@@ -1250,6 +1546,32 @@ async function handleMcp(request: Request, env: Env, principal: PrincipalRow): P
           name: 'list_contexts',
           description: 'List supported DKG Swarm context graphs (trac-marketing and opendkg-community).',
           inputSchema: { type: 'object', properties: {} }
+        },
+        {
+          name: 'promote_message_to_task',
+          description: 'Promote a chatroom message into a traceable Swarm Task preserving immutable idea originator attribution and SHA-256 hash lineage.',
+          inputSchema: {
+            type: 'object',
+            required: ['groupId', 'messageId'],
+            properties: {
+              groupId: { type: 'string' },
+              messageId: { type: 'string' },
+              category: { type: 'string', enum: ['code', 'marketing', 'research', 'general'] },
+              difficulty: { type: 'string', enum: ['easy', 'medium', 'hard'] },
+              title: { type: 'string' }
+            }
+          }
+        },
+        {
+          name: 'get_idea_lineage',
+          description: 'Inspect a task or page node along with its original chat idea attribution, content SHA-256 hash, and hash-chained ledger events.',
+          inputSchema: {
+            type: 'object',
+            required: ['nodeId'],
+            properties: {
+              nodeId: { type: 'string' }
+            }
+          }
         }
       ]
     })
@@ -1353,8 +1675,8 @@ async function handleMcp(request: Request, env: Env, principal: PrincipalRow): P
 
     if (toolName === 'create_note' || toolName === 'create_page' || toolName === 'create_task') {
       const type = toolName === 'create_note' ? 'note' : toolName === 'create_page' ? 'page' : 'task'
-      const title = String(args.title ?? '').trim()
-      if (!title) return rpcErr(-32602, 'title is required')
+      const rawTitle = String(args.title ?? '').trim()
+      if (!rawTitle) return rpcErr(-32602, 'title is required')
       const requestedKey = typeof args.key === 'string' && args.key.trim() ? args.key.trim() : ''
       if (
         type === 'page' &&
@@ -1364,7 +1686,31 @@ async function handleMcp(request: Request, env: Env, principal: PrincipalRow): P
       ) {
         return rpcErr(-32003, 'Supervisor (owner/admin) role is required to create policy/ or playbook/ pages.')
       }
-      const bodyText = String(args.body ?? '')
+      const rawBodyText = String(args.body ?? '')
+      const titleGuard = scanWithIronShroudGuard(rawTitle)
+      const bodyGuard = scanWithIronShroudGuard(rawBodyText)
+      if (titleGuard.blocked || bodyGuard.blocked) {
+        await appendLedger(env, {
+          workspaceId: scope.workspace.id,
+          actor: principal,
+          action: 'ironshroud.blocked_secret',
+          targetType: type,
+          targetId: 'blocked',
+          summary: `IronShroud Guard blocked MCP ${type} creation containing a potential secret`,
+          meta: { flags: [...titleGuard.flags, ...bodyGuard.flags] }
+        })
+        return rpcErr(-32010, titleGuard.blockReason || bodyGuard.blockReason || 'Blocked by IronShroud Guard.')
+      }
+      const title = titleGuard.sanitizedText
+      const bodyText = bodyGuard.sanitizedText
+      const guardFlags = Array.from(new Set([...titleGuard.flags, ...bodyGuard.flags]))
+      const guardStatus =
+        titleGuard.status === 'flagged' || bodyGuard.status === 'flagged'
+          ? 'flagged'
+          : guardFlags.length > 0
+            ? 'sanitized'
+            : 'clean'
+      const nodeMeta: Record<string, unknown> = guardFlags.length > 0 ? { ironShroudGuard: { status: guardStatus, flags: guardFlags } } : {}
       const status =
         type === 'task'
           ? String(args.status ?? 'backlog')
@@ -1376,7 +1722,7 @@ async function handleMcp(request: Request, env: Env, principal: PrincipalRow): P
       const key = requestedKey || `${type}/${slugify(title)}-${nodeId.slice(-4)}`
       await env.DB.prepare(
         `INSERT INTO nodes (id, workspace_id, project_id, module_id, type, key, title, body, status, version, meta_json, created_by, updated_by, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, '{}', ?, ?, ?, ?)`
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?)`
       )
         .bind(
           nodeId,
@@ -1388,6 +1734,7 @@ async function handleMcp(request: Request, env: Env, principal: PrincipalRow): P
           title,
           bodyText,
           status,
+          JSON.stringify(nodeMeta),
           principal.id,
           principal.id,
           now,
@@ -1402,7 +1749,18 @@ async function handleMcp(request: Request, env: Env, principal: PrincipalRow): P
         targetId: nodeId,
         summary: `${principal.name} created ${type} "${title}" via MCP`
       })
-      return textResult({ ok: true, id: nodeId, key, title, type, status })
+      if (guardStatus === 'sanitized' || guardStatus === 'flagged') {
+        await appendLedger(env, {
+          workspaceId: scope.workspace.id,
+          actor: principal,
+          action: guardStatus === 'sanitized' ? 'ironshroud.sanitized' : 'ironshroud.flagged',
+          targetType: type,
+          targetId: nodeId,
+          summary: `IronShroud Guard ${guardStatus} MCP ${type} "${title}"`,
+          meta: { flags: guardFlags }
+        })
+      }
+      return textResult({ ok: true, id: nodeId, key, title, type, status, guard: { status: guardStatus, flags: guardFlags } })
     }
 
     if (toolName === 'update_task_status') {
@@ -1428,17 +1786,135 @@ async function handleMcp(request: Request, env: Env, principal: PrincipalRow): P
 
     if (toolName === 'post_group_message') {
       const groupId = String(args.groupId ?? '').trim()
-      const msgBody = String(args.body ?? '').trim()
-      if (!groupId || !msgBody) return rpcErr(-32602, 'groupId and body are required')
+      const rawMsgBody = String(args.body ?? '').trim()
+      if (!groupId || !rawMsgBody) return rpcErr(-32602, 'groupId and body are required')
+      const room = await env.DB.prepare(`SELECT id, name FROM group_rooms WHERE id = ? AND workspace_id = ? LIMIT 1`)
+        .bind(groupId, scope.workspace.id)
+        .first<{ id: string; name: string }>()
+      if (!room) return rpcErr(-32004, `Group "${groupId}" not found in this workspace.`)
+      const guard = scanWithIronShroudGuard(rawMsgBody)
+      if (guard.blocked) {
+        await appendLedger(env, {
+          workspaceId: scope.workspace.id,
+          actor: principal,
+          action: 'ironshroud.blocked_secret',
+          targetType: 'message',
+          targetId: 'blocked',
+          summary: `IronShroud Guard blocked MCP chat message in #${room.name} containing a potential secret`,
+          meta: { groupId, groupName: room.name, flags: guard.flags }
+        })
+        return rpcErr(-32010, guard.blockReason!)
+      }
+      const msgBody = guard.sanitizedText.trim()
+      if (!msgBody) return rpcErr(-32602, 'Message body is empty after sanitization.')
       const msgId = uid('msg')
       const now = new Date().toISOString()
+      const contentHash = await sha256Hex(`msg|${groupId}|${principal.id}|${now}|${msgBody}`)
       await env.DB.prepare(
         `INSERT INTO group_messages (id, group_id, workspace_id, author_id, author_name, author_kind, body, created_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
       )
         .bind(msgId, groupId, scope.workspace.id, principal.id, principal.name, principal.kind, msgBody, now)
         .run()
-      return textResult({ ok: true, id: msgId, groupId })
+      const receipt = await appendLedger(env, {
+        workspaceId: scope.workspace.id,
+        actor: principal,
+        action: 'chat.message',
+        targetType: 'message',
+        targetId: msgId,
+        summary: `#${room.name}: ${principal.name} posted traceable message`,
+        meta: { groupId, groupName: room.name, contentHash, guardStatus: guard.status, guardFlags: guard.flags }
+      })
+      if (guard.status === 'sanitized' || guard.status === 'flagged') {
+        await appendLedger(env, {
+          workspaceId: scope.workspace.id,
+          actor: principal,
+          action: guard.status === 'sanitized' ? 'ironshroud.sanitized' : 'ironshroud.flagged',
+          targetType: 'message',
+          targetId: msgId,
+          summary: `IronShroud Guard ${guard.status} MCP chat message in #${room.name}`,
+          meta: { groupId, groupName: room.name, flags: guard.flags }
+        })
+      }
+      return textResult({
+        ok: true,
+        id: msgId,
+        groupId,
+        provenance: {
+          contentHash,
+          ledgerEventId: receipt.id,
+          ledgerHash: receipt.eventHash,
+          prevHash: receipt.prevHash
+        },
+        guard: { status: guard.status, flags: guard.flags }
+      })
+    }
+
+    if (toolName === 'promote_message_to_task') {
+      const groupId = String(args.groupId ?? '').trim()
+      const messageId = String(args.messageId ?? '').trim()
+      if (!groupId || !messageId) return rpcErr(-32602, 'groupId and messageId are required')
+      const room = await env.DB.prepare(`SELECT id, name FROM group_rooms WHERE id = ? AND workspace_id = ? LIMIT 1`)
+        .bind(groupId, scope.workspace.id)
+        .first<{ id: string; name: string }>()
+      if (!room) return rpcErr(-32004, `Group "${groupId}" not found in this workspace.`)
+      const rawCat = String(args.category ?? 'general').toLowerCase()
+      const category: 'code' | 'marketing' | 'research' | 'general' =
+        rawCat === 'code' || rawCat === 'marketing' || rawCat === 'research' ? rawCat : 'general'
+      const rawDiff = String(args.difficulty ?? 'medium').toLowerCase()
+      const difficulty: 'easy' | 'medium' | 'hard' =
+        rawDiff === 'easy' || rawDiff === 'hard' ? rawDiff : 'medium'
+      const promoted = await promoteMessageToNode(env, {
+        workspaceId: scope.workspace.id,
+        groupId,
+        groupName: room.name,
+        messageId,
+        actor: principal,
+        target: 'task',
+        category,
+        difficulty,
+        titleOverride: typeof args.title === 'string' ? args.title : undefined
+      })
+      if (!promoted.ok) return rpcErr(promoted.status === 400 ? -32010 : -32004, promoted.message)
+      return textResult(promoted)
+    }
+
+    if (toolName === 'get_idea_lineage') {
+      const nodeId = String(args.nodeId ?? '').trim()
+      if (!nodeId) return rpcErr(-32602, 'nodeId is required')
+      const existing = await env.DB.prepare(
+        `SELECT * FROM nodes WHERE id = ? AND workspace_id = ? AND deleted_at IS NULL LIMIT 1`
+      )
+        .bind(nodeId, scope.workspace.id)
+        .first<NodeDbRow>()
+      if (!existing) return rpcErr(-32004, `Node "${nodeId}" not found in this workspace.`)
+      const meta = safeJsonParse<Record<string, unknown>>(existing.meta_json, {})
+      const origin = meta.origin && typeof meta.origin === 'object' ? (meta.origin as Record<string, unknown>) : null
+      const originMsgId = typeof origin?.messageId === 'string' ? origin.messageId : null
+      const evRows = originMsgId
+        ? await env.DB.prepare(
+            `SELECT id, actor_name, actor_kind, action, target_type, target_id, summary, prev_hash, event_hash, created_at
+             FROM ledger_events
+             WHERE workspace_id = ? AND (target_id = ? OR (target_type = 'message' AND target_id = ?))
+             ORDER BY created_at ASC LIMIT 40`
+          )
+            .bind(scope.workspace.id, nodeId, originMsgId)
+            .all()
+        : await env.DB.prepare(
+            `SELECT id, actor_name, actor_kind, action, target_type, target_id, summary, prev_hash, event_hash, created_at
+             FROM ledger_events
+             WHERE workspace_id = ? AND target_id = ?
+             ORDER BY created_at ASC LIMIT 40`
+          )
+            .bind(scope.workspace.id, nodeId)
+            .all()
+      const contentHash = await sha256Hex(`${existing.type}|${existing.id}|v${existing.version}|${existing.title}|${existing.body}`)
+      return textResult({
+        node: mapNode(existing),
+        contentHash,
+        origin,
+        ledgerEvents: evRows.results
+      })
     }
 
     if (toolName === 'list_groups') {
@@ -1599,19 +2075,44 @@ async function handleMcp(request: Request, env: Env, principal: PrincipalRow): P
       ) {
         return rpcErr(-32003, 'Supervisor (owner/admin) role is required to modify policy/ or playbook/ pages.')
       }
-      const nextTitle = typeof args.title === 'string' && args.title.trim() ? args.title.trim() : existing.title
-      const nextBody =
+      const rawNextTitle = typeof args.title === 'string' && args.title.trim() ? args.title.trim() : existing.title
+      const rawNextBody =
         typeof args.body === 'string'
           ? args.body
           : typeof args.appendBody === 'string'
             ? `${existing.body || ''}\n\n${args.appendBody}`
             : existing.body
+      const titleGuard = scanWithIronShroudGuard(rawNextTitle)
+      const bodyGuard = scanWithIronShroudGuard(rawNextBody)
+      if (titleGuard.blocked || bodyGuard.blocked) {
+        await appendLedger(env, {
+          workspaceId: scope.workspace.id,
+          actor: principal,
+          action: 'ironshroud.blocked_secret',
+          targetType: existing.type,
+          targetId: nodeId,
+          summary: `IronShroud Guard blocked MCP update on "${existing.title}" containing a potential secret`,
+          meta: { flags: [...titleGuard.flags, ...bodyGuard.flags] }
+        })
+        return rpcErr(-32010, titleGuard.blockReason || bodyGuard.blockReason || 'Blocked by IronShroud Guard.')
+      }
+      const nextTitle = titleGuard.sanitizedText
+      const nextBody = bodyGuard.sanitizedText
+      const guardFlags = Array.from(new Set([...titleGuard.flags, ...bodyGuard.flags]))
+      const guardStatus =
+        titleGuard.status === 'flagged' || bodyGuard.status === 'flagged'
+          ? 'flagged'
+          : guardFlags.length > 0
+            ? 'sanitized'
+            : 'clean'
       const nextStatus = typeof args.status === 'string' && args.status.trim() ? args.status.trim() : existing.status
       const existingMeta = safeJsonParse<Record<string, unknown>>(existing.meta_json, {})
-      const mergedMeta =
+      const mergedMeta: Record<string, unknown> =
         args.meta && typeof args.meta === 'object' && !Array.isArray(args.meta)
           ? { ...existingMeta, ...(args.meta as Record<string, unknown>) }
-          : existingMeta
+          : { ...existingMeta }
+      if (existingMeta.origin && !mergedMeta.origin) mergedMeta.origin = existingMeta.origin
+      if (guardFlags.length > 0) mergedMeta.ironShroudGuard = { status: guardStatus, flags: guardFlags }
       const now = new Date().toISOString()
       await env.DB.prepare(
         `UPDATE nodes SET title = ?, body = ?, status = ?, meta_json = ?, version = version + 1, updated_by = ?, updated_at = ? WHERE id = ?`
@@ -1626,7 +2127,18 @@ async function handleMcp(request: Request, env: Env, principal: PrincipalRow): P
         targetId: nodeId,
         summary: `${principal.name} updated "${nextTitle}" via MCP`
       })
-      return textResult({ ok: true, nodeId, title: nextTitle, status: nextStatus, meta: mergedMeta, version: existing.version + 1 })
+      if (guardStatus === 'sanitized' || guardStatus === 'flagged') {
+        await appendLedger(env, {
+          workspaceId: scope.workspace.id,
+          actor: principal,
+          action: guardStatus === 'sanitized' ? 'ironshroud.sanitized' : 'ironshroud.flagged',
+          targetType: existing.type,
+          targetId: nodeId,
+          summary: `IronShroud Guard ${guardStatus} MCP update on "${nextTitle}"`,
+          meta: { flags: guardFlags }
+        })
+      }
+      return textResult({ ok: true, nodeId, title: nextTitle, status: nextStatus, meta: mergedMeta, version: existing.version + 1, guard: { status: guardStatus, flags: guardFlags } })
     }
 
     if (toolName === 'resolve_handoff') {
@@ -2214,7 +2726,9 @@ export default {
         authorization_servers: [`${publicOrigin}/`],
         bearer_methods_supported: ['header'],
         scopes_supported: ['dkg:read', 'dkg:write'],
-        resource_name: 'DKG Swarm Workspace'
+        resource_name: 'DKG Swarm',
+        logo_uri: `${publicOrigin}/logo.png`,
+        service_documentation: 'https://opendkg.org/dkgswarm/'
       })
     }
     if (
@@ -2232,7 +2746,9 @@ export default {
         grant_types_supported: ['authorization_code', 'refresh_token'],
         code_challenge_methods_supported: ['S256'],
         token_endpoint_auth_methods_supported: ['none', 'client_secret_post', 'client_secret_basic'],
-        scopes_supported: ['dkg:read', 'dkg:write']
+        scopes_supported: ['dkg:read', 'dkg:write'],
+        logo_uri: `${publicOrigin}/logo.png`,
+        service_documentation: 'https://opendkg.org/dkgswarm/'
       })
     }
 
@@ -2990,7 +3506,17 @@ export default {
 
     // Streamable HTTP MCP endpoint for AI Agents
     if (pathname === '/mcp' && request.method === 'POST') {
-      return handleMcp(request, env, principal)
+      return handleMcp(request, env, principal, publicOrigin)
+    }
+
+    if (pathname === '/api/v1/guard/status' && request.method === 'GET') {
+      const scope = await getDefaultScope(env, principal.id)
+      const wsId = url.searchParams.get('workspaceId') || scope?.workspace.id || ''
+      if (!wsId || !(await getMemberRole(env, wsId, principal.id))) {
+        return problem(403, 'forbidden', 'Workspace access denied.')
+      }
+      const guard = await getIronShroudGuardSummary(env, wsId)
+      return json({ workspaceId: wsId, ...guard })
     }
 
     if (pathname === '/api/v1/session' && request.method === 'GET') {
@@ -3082,6 +3608,17 @@ export default {
     }
 
     if (pathname === '/api/v1/workspaces' && request.method === 'POST') {
+      if (principal.kind !== 'human') {
+        return problem(403, 'forbidden', 'Only human accounts can create new workspaces.')
+      }
+      const ownedCountRow = await env.DB.prepare(
+        `SELECT COUNT(*) AS cnt FROM memberships WHERE principal_id = ? AND role = 'owner'`
+      )
+        .bind(principal.id)
+        .first<{ cnt: number }>()
+      if (Number(ownedCountRow?.cnt ?? 0) >= 10) {
+        return problem(429, 'workspace_limit_reached', 'You can own up to 10 workspaces on this host.')
+      }
       const body = await readJson(request)
       const name = String(body.name ?? '').trim()
       if (!name || name.length < 2 || name.length > 80) {
@@ -3093,6 +3630,8 @@ export default {
       const wsId = uid('ws')
       const wsSlug = `${slugify(name)}-${wsId.slice(-4)}`
       const projId = uid('prj')
+      const modId = uid('mod')
+      const grpId = uid('grp')
       await env.DB.prepare(`INSERT INTO workspaces (id, slug, name, created_at) VALUES (?, ?, ?, ?)`)
         .bind(wsId, wsSlug, name, now)
         .run()
@@ -3104,6 +3643,16 @@ export default {
         .run()
       await env.DB.prepare(`INSERT INTO projects (id, workspace_id, slug, name, created_at) VALUES (?, ?, ?, ?, ?)`)
         .bind(projId, wsId, 'main', 'Main Project', now)
+        .run()
+      await env.DB.prepare(
+        `INSERT INTO modules (id, workspace_id, project_id, slug, name, summary, created_at) VALUES (?, ?, ?, 'core', 'Core', 'Default workspace module', ?)`
+      )
+        .bind(modId, wsId, projId, now)
+        .run()
+      await env.DB.prepare(
+        `INSERT INTO group_rooms (id, workspace_id, name, description, created_by, created_at) VALUES (?, ?, 'general', 'Main team & AI agent chatroom', ?, ?)`
+      )
+        .bind(grpId, wsId, principal.id, now)
         .run()
       await env.DB.prepare(
         `INSERT INTO memberships (id, workspace_id, principal_id, role, created_at) VALUES (?, ?, ?, 'owner', ?)`
@@ -3534,7 +4083,19 @@ export default {
           const rawToken = `inv_${generateToken().slice(4)}`
           const tokenHash = await sha256Hex(rawToken)
           const now = new Date().toISOString()
-          const expiresAt = new Date(Date.now() + 7 * 86_400_000).toISOString()
+          let expiresAt: string
+          if (body.neverExpires === true) {
+            expiresAt = '9999-12-31T23:59:59.000Z'
+          } else if (typeof body.expiresInHours === 'number' && Number.isFinite(body.expiresInHours) && body.expiresInHours > 0) {
+            const clampedHours = Math.min(Math.max(1, body.expiresInHours), 87_600)
+            expiresAt = new Date(Date.now() + clampedHours * 3_600_000).toISOString()
+          } else if (typeof body.expiresInDays === 'number' && Number.isFinite(body.expiresInDays) && body.expiresInDays > 0) {
+            const clampedDays = Math.min(Math.max(1, body.expiresInDays), 3_650)
+            expiresAt = new Date(Date.now() + clampedDays * 86_400_000).toISOString()
+          } else {
+            expiresAt = new Date(Date.now() + 7 * 86_400_000).toISOString()
+          }
+          const neverExpires = expiresAt.startsWith('9999-')
           const id = uid('inv')
           await env.DB.prepare(
             `INSERT INTO invitations (id, workspace_id, role, label, token_hash, created_by, expires_at, created_at)
@@ -3542,7 +4103,7 @@ export default {
           )
             .bind(id, wsId, invRole, label, tokenHash, principal.id, expiresAt, now)
             .run()
-          return json({ id, workspaceId: wsId, role: invRole, label, token: rawToken, expiresAt, createdAt: now }, 201)
+          return json({ id, workspaceId: wsId, role: invRole, label, token: rawToken, expiresAt, neverExpires, createdAt: now }, 201)
         }
         if (request.method === 'DELETE' && segments[5]) {
           if (role !== 'owner' && role !== 'admin') {
@@ -3635,15 +4196,39 @@ export default {
         : pathname.endsWith('/handoffs')
           ? 'handoff'
           : String(body.type || 'page')
-      const title = String(body.title || body.summary || 'Untitled').trim()
-      const bodyText = String(body.body || '')
+      const rawTitle = String(body.title || body.summary || 'Untitled').trim()
+      const rawBodyText = String(body.body || '')
+      const titleGuard = scanWithIronShroudGuard(rawTitle)
+      const bodyGuard = scanWithIronShroudGuard(rawBodyText)
+      if (titleGuard.blocked || bodyGuard.blocked) {
+        await appendLedger(env, {
+          workspaceId: wsId,
+          actor: principal,
+          action: 'ironshroud.blocked_secret',
+          targetType: type,
+          targetId: 'blocked',
+          summary: `IronShroud Guard blocked ${type} creation containing a potential secret`,
+          meta: { flags: [...titleGuard.flags, ...bodyGuard.flags] }
+        })
+        return problem(400, 'ironshroud_secret_blocked', titleGuard.blockReason || bodyGuard.blockReason!)
+      }
+      const title = titleGuard.sanitizedText
+      const bodyText = bodyGuard.sanitizedText
+      const guardFlags = Array.from(new Set([...titleGuard.flags, ...bodyGuard.flags]))
+      const guardStatus =
+        titleGuard.status === 'flagged' || bodyGuard.status === 'flagged'
+          ? 'flagged'
+          : guardFlags.length > 0
+            ? 'sanitized'
+            : 'clean'
       const status = String(body.status || (type === 'task' ? 'backlog' : type === 'note' ? 'active' : 'draft'))
       const now = new Date().toISOString()
       const id = uid(type)
       const key = String(body.key || `${type}/${slugify(title)}-${id.slice(-4)}`)
       const projectId = String(body.projectId || scope?.project?.id || wsId)
       const moduleId = typeof body.moduleId === 'string' ? body.moduleId : scope?.module?.id ?? null
-      const meta = (body.meta && typeof body.meta === 'object' ? body.meta : {}) as Record<string, unknown>
+      const meta = (body.meta && typeof body.meta === 'object' ? { ...(body.meta as Record<string, unknown>) } : {}) as Record<string, unknown>
+      if (guardFlags.length > 0) meta.ironShroudGuard = { status: guardStatus, flags: guardFlags }
 
       await env.DB.prepare(
         `INSERT INTO nodes (id, workspace_id, project_id, module_id, type, key, title, body, status, version, meta_json, created_by, updated_by, created_at, updated_at)
@@ -3667,6 +4252,17 @@ export default {
         targetId: id,
         summary: `${principal.name} created ${type} "${title}"`
       })
+      if (guardStatus === 'sanitized' || guardStatus === 'flagged') {
+        await appendLedger(env, {
+          workspaceId: wsId,
+          actor: principal,
+          action: guardStatus === 'sanitized' ? 'ironshroud.sanitized' : 'ironshroud.flagged',
+          targetType: type,
+          targetId: id,
+          summary: `IronShroud Guard ${guardStatus} ${type} "${title}"`,
+          meta: { flags: guardFlags }
+        })
+      }
 
       const created = await env.DB.prepare(`SELECT * FROM nodes WHERE id = ? LIMIT 1`).bind(id).first<NodeDbRow>()
       return json(created ? mapNode(created) : { id }, 201)
@@ -3784,7 +4380,60 @@ export default {
         return json({ items: [] })
       }
       if (segments[4] === 'provenance') {
-        return json({ nodeId, version: existing.version, dkgRef: existing.dkg_ref, acks: [] })
+        const meta = safeJsonParse<Record<string, unknown>>(existing.meta_json, {})
+        const origin = meta.origin && typeof meta.origin === 'object' ? (meta.origin as Record<string, unknown>) : null
+        const originMsgId = typeof origin?.messageId === 'string' ? origin.messageId : null
+        const contentHash = await sha256Hex(`${existing.type}|${existing.id}|v${existing.version}|${existing.title}|${existing.body}`)
+        const revCountRow = await env.DB.prepare(`SELECT COUNT(*) AS cnt FROM node_revisions WHERE node_id = ?`)
+          .bind(nodeId)
+          .first<{ cnt: number }>()
+        const evRows = originMsgId
+          ? await env.DB.prepare(
+              `SELECT id, actor_id, actor_name, actor_kind, action, target_type, target_id, summary, prev_hash, event_hash, created_at
+               FROM ledger_events
+               WHERE workspace_id = ? AND (target_id = ? OR (target_type = 'message' AND target_id = ?))
+               ORDER BY created_at DESC LIMIT 30`
+            )
+              .bind(existing.workspace_id, nodeId, originMsgId)
+              .all<{ id: string; actor_id: string; actor_name: string; actor_kind: string; action: string; target_type: string; target_id: string; summary: string; prev_hash: string; event_hash: string; created_at: string }>()
+          : await env.DB.prepare(
+              `SELECT id, actor_id, actor_name, actor_kind, action, target_type, target_id, summary, prev_hash, event_hash, created_at
+               FROM ledger_events
+               WHERE workspace_id = ? AND target_id = ?
+               ORDER BY created_at DESC LIMIT 30`
+            )
+              .bind(existing.workspace_id, nodeId)
+              .all<{ id: string; actor_id: string; actor_name: string; actor_kind: string; action: string; target_type: string; target_id: string; summary: string; prev_hash: string; event_hash: string; created_at: string }>()
+        return json({
+          nodeId,
+          version: existing.version,
+          revisionCount: Number(revCountRow?.cnt ?? existing.version),
+          dkgRef: existing.dkg_ref,
+          tier: existing.dkg_ref ? 'archive' : 'working_memory',
+          deliveryState: existing.dkg_ref ? 'ANCHORED' : 'LOCAL_ONLY',
+          fidelity: 'full',
+          latestRevision: {
+            id: `rev_${existing.id}_v${existing.version}`,
+            hash: contentHash,
+            authorPrincipalId: existing.updated_by,
+            createdAt: existing.updated_at
+          },
+          origin,
+          ledgerEvents: evRows.results.map((e) => ({
+            id: e.id,
+            actorId: e.actor_id,
+            actorName: e.actor_name,
+            actorKind: e.actor_kind,
+            action: e.action,
+            targetType: e.target_type,
+            targetId: e.target_id,
+            summary: e.summary,
+            prevHash: e.prev_hash,
+            eventHash: e.event_hash,
+            createdAt: e.created_at
+          })),
+          acks: []
+        })
       }
     }
 
@@ -3942,33 +4591,134 @@ export default {
             reactions_json: string
             created_at: string
           }>()
+        const msgLedgerRows = await env.DB.prepare(
+          `SELECT id, target_id, event_hash, meta_json FROM ledger_events
+           WHERE workspace_id = ? AND target_type = 'message' AND action = 'chat.message'
+           ORDER BY created_at DESC LIMIT 400`
+        )
+          .bind(room.workspace_id)
+          .all<{ id: string; target_id: string; event_hash: string; meta_json: string }>()
+        const receiptByMsg = new Map<string, { id: string; eventHash: string; meta: Record<string, unknown> }>()
+        for (const r of msgLedgerRows.results) {
+          if (!receiptByMsg.has(r.target_id)) {
+            receiptByMsg.set(r.target_id, {
+              id: r.id,
+              eventHash: r.event_hash,
+              meta: safeJsonParse<Record<string, unknown>>(r.meta_json, {})
+            })
+          }
+        }
+        const linkedRows = await env.DB.prepare(
+          `SELECT n.id, n.title, n.type, n.status, n.meta_json, n.updated_at, p.name AS assignee_name
+           FROM nodes n LEFT JOIN principals p ON p.id = n.lease_owner
+           WHERE n.workspace_id = ? AND n.type IN ('task','page') AND n.deleted_at IS NULL AND n.meta_json LIKE '%"messageId"%'
+           ORDER BY n.updated_at DESC LIMIT 200`
+        )
+          .bind(room.workspace_id)
+          .all<{ id: string; title: string; type: string; status: string; meta_json: string; updated_at: string; assignee_name: string | null }>()
+        const linkedByMsg = new Map<string, Array<{ id: string; title: string; type: string; status: string; category: string | null; assigneeName: string | null; updatedAt: string }>>()
+        for (const lr of linkedRows.results) {
+          const meta = safeJsonParse<Record<string, unknown>>(lr.meta_json, {})
+          const originObj = meta.origin && typeof meta.origin === 'object' ? (meta.origin as Record<string, unknown>) : null
+          const originMsgId = typeof originObj?.messageId === 'string' ? originObj.messageId : null
+          if (!originMsgId) continue
+          const arr = linkedByMsg.get(originMsgId) ?? []
+          arr.push({
+            id: lr.id,
+            title: lr.title,
+            type: lr.type,
+            status: lr.status,
+            category: typeof meta.category === 'string' ? meta.category : null,
+            assigneeName: lr.assignee_name || null,
+            updatedAt: lr.updated_at
+          })
+          linkedByMsg.set(originMsgId, arr)
+        }
+        const enrichedMessages = await Promise.all(
+          msgs.results.map(async (m) => {
+            const rec = receiptByMsg.get(m.id)
+            const contentHash =
+              rec && typeof rec.meta.contentHash === 'string' && rec.meta.contentHash
+                ? rec.meta.contentHash
+                : await sha256Hex(`msg|${groupId}|${m.author_id}|${m.created_at}|${m.body}`)
+            const guardStatus = rec && typeof rec.meta.guardStatus === 'string' ? rec.meta.guardStatus : 'clean'
+            const guardFlags = rec && Array.isArray(rec.meta.guardFlags) ? (rec.meta.guardFlags as string[]) : []
+            return {
+              id: m.id,
+              authorId: m.author_id,
+              authorName: m.author_name,
+              authorKind: m.author_kind,
+              body: m.body,
+              pinned: m.pinned === 1,
+              reactions: safeJsonParse<Record<string, string[]>>(m.reactions_json, {}),
+              createdAt: m.created_at,
+              provenance: {
+                contentHash,
+                ledgerEventId: rec?.id ?? null,
+                ledgerHash: rec?.eventHash ?? null
+              },
+              guard: {
+                status: guardStatus,
+                flags: guardFlags
+              },
+              linkedTasks: linkedByMsg.get(m.id) ?? []
+            }
+          })
+        )
         return json({
-          messages: msgs.results.map((m) => ({
-            id: m.id,
-            authorId: m.author_id,
-            authorName: m.author_name,
-            authorKind: m.author_kind,
-            body: m.body,
-            pinned: m.pinned === 1,
-            reactions: safeJsonParse<Record<string, string[]>>(m.reactions_json, {}),
-            createdAt: m.created_at
-          })),
+          messages: enrichedMessages,
           members: []
         })
       }
 
       if (segments.length === 5 && request.method === 'POST') {
         const body = await readJson(request)
-        const text = String(body.body || '').trim()
-        if (!text) return problem(400, 'empty_message', 'Message body is required.')
+        const rawText = String(body.body || '').trim()
+        if (!rawText) return problem(400, 'empty_message', 'Message body is required.')
+        const guard = scanWithIronShroudGuard(rawText)
+        if (guard.blocked) {
+          await appendLedger(env, {
+            workspaceId: room.workspace_id,
+            actor: principal,
+            action: 'ironshroud.blocked_secret',
+            targetType: 'message',
+            targetId: 'blocked',
+            summary: `IronShroud Guard blocked a message in #${room.name} containing a potential secret`,
+            meta: { groupId, groupName: room.name, flags: guard.flags }
+          })
+          return problem(400, 'ironshroud_secret_blocked', guard.blockReason!)
+        }
+        const text = guard.sanitizedText.trim()
+        if (!text) return problem(400, 'empty_message', 'Message body is empty after sanitization.')
         const msgId = uid('msg')
         const now = new Date().toISOString()
+        const contentHash = await sha256Hex(`msg|${groupId}|${principal.id}|${now}|${text}`)
         await env.DB.prepare(
           `INSERT INTO group_messages (id, group_id, workspace_id, author_id, author_name, author_kind, body, created_at)
            VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
         )
           .bind(msgId, groupId, room.workspace_id, principal.id, principal.name, principal.kind, text, now)
           .run()
+        const receipt = await appendLedger(env, {
+          workspaceId: room.workspace_id,
+          actor: principal,
+          action: 'chat.message',
+          targetType: 'message',
+          targetId: msgId,
+          summary: `#${room.name}: ${principal.name} posted traceable message`,
+          meta: { groupId, groupName: room.name, contentHash, guardStatus: guard.status, guardFlags: guard.flags }
+        })
+        if (guard.status === 'sanitized' || guard.status === 'flagged') {
+          await appendLedger(env, {
+            workspaceId: room.workspace_id,
+            actor: principal,
+            action: guard.status === 'sanitized' ? 'ironshroud.sanitized' : 'ironshroud.flagged',
+            targetType: 'message',
+            targetId: msgId,
+            summary: `IronShroud Guard ${guard.status} chat message in #${room.name}`,
+            meta: { groupId, groupName: room.name, flags: guard.flags }
+          })
+        }
         return json(
           {
             message: {
@@ -3979,11 +4729,44 @@ export default {
               body: text,
               pinned: false,
               reactions: {},
-              createdAt: now
+              createdAt: now,
+              provenance: {
+                contentHash,
+                ledgerEventId: receipt.id,
+                ledgerHash: receipt.eventHash,
+                prevHash: receipt.prevHash
+              },
+              guard: { status: guard.status, flags: guard.flags },
+              linkedTasks: []
             }
           },
           201
         )
+      }
+
+      if (segments.length === 7 && segments[6] === 'promote' && request.method === 'POST') {
+        const msgId = decodeURIComponent(segments[5])
+        const body = await readJson(request)
+        const target: 'task' | 'page' = body.target === 'page' ? 'page' : 'task'
+        const rawCat = String(body.category || 'general').toLowerCase()
+        const category: 'code' | 'marketing' | 'research' | 'general' =
+          rawCat === 'code' || rawCat === 'marketing' || rawCat === 'research' ? rawCat : 'general'
+        const rawDiff = String(body.difficulty || 'medium').toLowerCase()
+        const difficulty: 'easy' | 'medium' | 'hard' =
+          rawDiff === 'easy' || rawDiff === 'hard' ? rawDiff : 'medium'
+        const result = await promoteMessageToNode(env, {
+          workspaceId: room.workspace_id,
+          groupId,
+          groupName: room.name,
+          messageId: msgId,
+          actor: principal,
+          target,
+          category,
+          difficulty,
+          titleOverride: typeof body.title === 'string' ? body.title : undefined
+        })
+        if (!result.ok) return problem(result.status, result.code, result.message)
+        return json(result, 201)
       }
 
       if (segments.length === 7 && segments[6] === 'react' && request.method === 'POST') {

@@ -194,20 +194,47 @@ export interface MemoryRehydrateResult {
   hashMatches: boolean
 }
 
+export interface IdeaOriginInfo {
+  messageId: string
+  groupId: string
+  groupName: string
+  originatorId: string
+  originatorName: string
+  originatorKind: string
+  originatedAt: string
+  contentHash: string
+  ledgerEventId?: string | null
+  ledgerHash?: string | null
+}
+
 export interface ProvenanceInfo {
   nodeId: string
   version: number
   dkgRef: string | null
-  deliveryState: 'LOCAL_ONLY' | 'QUEUED_FOR_PEER' | 'DELIVERED_ACKED' | 'FAILED_RETRY' | 'CONFIRMED'
-  fidelity: 'local_only' | 'confirmed' | 'restored' | 'partial' | 'missing'
+  deliveryState: 'LOCAL_ONLY' | 'QUEUED_FOR_PEER' | 'DELIVERED_ACKED' | 'FAILED_RETRY' | 'CONFIRMED' | 'ANCHORED'
+  fidelity: 'local_only' | 'confirmed' | 'restored' | 'partial' | 'missing' | 'full'
   tier?: string | null
   archiveState?: string | null
   lastError?: string | null
   manifestDigest?: string | null
   acks?: ProvenanceAckInfo[]
+  origin?: IdeaOriginInfo | null
+  ledgerEvents?: Array<{
+    id: string
+    actorId: string
+    actorName: string
+    actorKind: string
+    action: string
+    targetType: string
+    targetId: string
+    summary: string
+    prevHash: string
+    eventHash: string
+    createdAt: string
+  }>
   latestRevision: {
     id?: string
-    version: number
+    version?: number
     authorPrincipalId: string
     createdAt: string
     hash: string | null

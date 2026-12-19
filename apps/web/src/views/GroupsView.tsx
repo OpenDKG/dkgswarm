@@ -46,6 +46,8 @@ export function GroupsView(props: GroupsViewProps) {
   const [busy, setBusy] = useState(false)
   const [p2pPeers, setP2pPeers] = useState(0)
   const p2pRoomRef = useRef<P2pRoomHandle | null>(null)
+  const [expandedReceiptId, setExpandedReceiptId] = useState<string | null>(null)
+  const [promotingMsgId, setPromotingMsgId] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
 
@@ -180,6 +182,11 @@ export function GroupsView(props: GroupsViewProps) {
     setDraft('')
     try {
       const saved = await props.api.postGroupMessage(activeGroup.id, activeGroup.source, text)
+      if (saved.message?.guard && saved.message.guard.status !== 'clean') {
+        setNotice(
+          `🛡️ IronShroud Guard ${saved.message.guard.status} this message (${saved.message.guard.flags.join(', ') || 'checked'}).`
+        )
+      }
       p2pRoomRef.current?.sendChat({
         id: (saved as { message?: { id?: string } })?.message?.id ?? `p2p_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
         roomId: activeGroup.id,
@@ -256,8 +263,12 @@ export function GroupsView(props: GroupsViewProps) {
     }
   }
 
-  const promoteMessage = async (msg: GroupMessageDto, target: 'task' | 'page' | 'sidekick') => {
-    if (!props.projectId) return
+  const promoteMessage = async (
+    msg: GroupMessageDto,
+    target: 'task' | 'page' | 'sidekick',
+    category: 'general' | 'code' | 'marketing' | 'research' = 'general'
+  ) => {
+    if (!props.projectId || !activeGroup) return
     setBusy(true)
     setError(null)
     setNotice(null)
@@ -266,19 +277,31 @@ export function GroupsView(props: GroupsViewProps) {
         const res = await props.api.pushToSidekick({
           workspaceId: props.workspaceId,
           mode: 'note',
-          title: `[#${activeGroup?.name ?? 'group'}] ${msg.body.slice(0, 64)}`,
+          title: `[#${activeGroup.name}] ${msg.body.slice(0, 64)}`,
           body: `${msg.authorName}: ${msg.body}`,
           tags: ['from-group']
         })
         if (res.ok) setNotice('Sent group message to DKG Sidekick.')
         else setError(res.error ?? 'Could not reach DKG Sidekick.')
+      } else if (activeGroup.source === 'workspace') {
+        const res = await props.api.promoteGroupMessage(activeGroup.id, msg.id, {
+          target,
+          category
+        })
+        setPromotingMsgId(null)
+        await Promise.all([loadGroupDetail(activeGroup), props.onWorkspaceChanged()])
+        setNotice(
+          target === 'task'
+            ? `💡 Created traceable ${category} Swarm Task attributed to ${msg.authorName} (#${String((res.origin as { contentHash?: string }).contentHash ?? '').slice(0, 8)}).`
+            : `Promoted to traceable Wiki Page attributed to ${msg.authorName}.`
+        )
       } else if (target === 'task') {
         await props.api.createTask({
           workspaceId: props.workspaceId,
           projectId: props.projectId,
           moduleId: props.moduleId,
           title: msg.body.slice(0, 120),
-          acceptanceCriteria: [`Created from #${activeGroup?.name ?? 'group'} (${msg.authorName})`]
+          acceptanceCriteria: [`Created from #${activeGroup.name} (${msg.authorName})`]
         })
         await props.onWorkspaceChanged()
         setNotice('Created Task on Task Board from group message.')
@@ -296,7 +319,7 @@ export function GroupsView(props: GroupsViewProps) {
           moduleId: props.moduleId,
           key: `groups/${slug}-${Date.now().toString(36).slice(-4)}`,
           title: msg.body.slice(0, 100),
-          body: `# ${msg.body.slice(0, 100)}\n\nFrom **#${activeGroup?.name ?? 'group'}** by **${msg.authorName}** (${msg.authorKind}):\n\n${msg.body}`,
+          body: `# ${msg.body.slice(0, 100)}\n\nFrom **#${activeGroup.name}** by **${msg.authorName}** (${msg.authorKind}):\n\n${msg.body}`,
           status: 'draft'
         })
         await props.onWorkspaceChanged()
@@ -621,9 +644,29 @@ export function GroupsView(props: GroupsViewProps) {
                               Pinned
                             </span>
                           )}
+                          {msg.provenance?.contentHash && (
+                            <button
+                              type="button"
+                              onClick={() => setExpandedReceiptId((cur) => (cur === msg.id ? null : msg.id))}
+                              className="px-2 py-0.5 rounded-full border font-mono text-xs cursor-pointer"
+                              style={{ borderColor: 'rgba(34, 211, 238, 0.4)', color: 'var(--cyan)', backgroundColor: 'rgba(34, 211, 238, 0.08)' }}
+                              title="Click to inspect SHA-256 idea provenance receipt"
+                            >
+                              Traceable #{msg.provenance.contentHash.slice(0, 8)}
+                            </button>
+                          )}
+                          {msg.guard && msg.guard.status !== 'clean' && (
+                            <span
+                              className="px-2 py-0.5 rounded-full border text-xs font-semibold"
+                              style={{ borderColor: 'var(--warning)', color: 'var(--warning)' }}
+                              title={`IronShroud Guard: ${msg.guard.flags.join(', ')}`}
+                            >
+                              🛡️ {msg.guard.status}
+                            </span>
+                          )}
                         </div>
 
-                        <div className="flex flex-wrap items-center gap-1 opacity-80 group-hover:opacity-100 text-xs">
+                        <div className="flex flex-wrap items-center gap-1 opacity-85 group-hover:opacity-100 text-xs">
                           {QUICK_EMOJIS.map((em) => (
                             <button
                               key={em}
@@ -643,15 +686,40 @@ export function GroupsView(props: GroupsViewProps) {
                           >
                             {msg.pinned ? 'Unpin' : 'Pin'}
                           </button>
-                          <button
-                            type="button"
-                            disabled={busy}
-                            onClick={() => void promoteMessage(msg, 'task')}
-                            className="px-1.5 py-0.5 rounded border cursor-pointer"
-                            style={{ borderColor: 'var(--border)', color: 'var(--accent)' }}
-                          >
-                            → Task
-                          </button>
+                          <div className="relative">
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() =>
+                                activeGroup.source === 'workspace'
+                                  ? setPromotingMsgId((cur) => (cur === msg.id ? null : msg.id))
+                                  : void promoteMessage(msg, 'task')
+                              }
+                              className="px-2 py-0.5 rounded border font-semibold cursor-pointer"
+                              style={{ borderColor: 'var(--accent)', color: 'var(--accent)', backgroundColor: 'var(--surface-2)' }}
+                            >
+                              Turn into Swarm Task
+                            </button>
+                            {promotingMsgId === msg.id && (
+                              <div
+                                className="absolute right-0 mt-1 p-1.5 rounded-lg border shadow-xl flex gap-1 z-20 whitespace-nowrap"
+                                style={{ backgroundColor: 'var(--surface-1)', borderColor: 'var(--border-strong)' }}
+                              >
+                                {(['general', 'code', 'marketing', 'research'] as const).map((cat) => (
+                                  <button
+                                    key={cat}
+                                    type="button"
+                                    disabled={busy}
+                                    onClick={() => void promoteMessage(msg, 'task', cat)}
+                                    className="px-2 py-1 rounded border text-xs capitalize cursor-pointer hover:opacity-85"
+                                    style={{ borderColor: 'var(--border)', backgroundColor: 'var(--surface-2)', color: 'var(--text-primary)' }}
+                                  >
+                                    {cat}
+                                  </button>
+                                ))}
+                              </div>
+                            )}
+                          </div>
                           <button
                             type="button"
                             disabled={busy}
@@ -674,6 +742,47 @@ export function GroupsView(props: GroupsViewProps) {
                       </div>
 
                       <div className="text-[15.5px] whitespace-pre-wrap leading-relaxed">{msg.body}</div>
+
+                      {expandedReceiptId === msg.id && msg.provenance && (
+                        <div
+                          className="rounded-lg border p-2.5 text-xs space-y-1 font-mono"
+                          style={{ backgroundColor: 'var(--surface-2)', borderColor: 'rgba(34, 211, 238, 0.35)', color: 'var(--text-secondary)' }}
+                        >
+                          <div className="font-sans font-semibold" style={{ color: 'var(--cyan)' }}>
+                            Traceable Idea Provenance Receipt
+                          </div>
+                          <div>Originator: <strong style={{ color: 'var(--text-primary)' }}>{msg.authorName}</strong> ({msg.authorKind})</div>
+                          <div>Recorded: <span style={{ color: 'var(--text-primary)' }}>{msg.createdAt}</span></div>
+                          <div className="break-all">Content SHA-256: <span style={{ color: 'var(--text-primary)' }}>{msg.provenance.contentHash}</span></div>
+                          {msg.provenance.ledgerHash && (
+                            <div className="break-all">Ledger Hash: <span style={{ color: 'var(--text-primary)' }}>{msg.provenance.ledgerHash}</span></div>
+                          )}
+                          {msg.provenance.ledgerEventId && (
+                            <div>Ledger Event: <span style={{ color: 'var(--text-primary)' }}>{msg.provenance.ledgerEventId}</span></div>
+                          )}
+                        </div>
+                      )}
+
+                      {msg.linkedTasks && msg.linkedTasks.length > 0 && (
+                        <div className="flex flex-wrap gap-1.5 pt-1">
+                          {msg.linkedTasks.map((lt) => (
+                            <span
+                              key={lt.id}
+                              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border text-xs"
+                              style={{
+                                borderColor: lt.status === 'done' ? 'var(--success)' : 'var(--accent)',
+                                backgroundColor: 'rgba(99, 102, 241, 0.1)',
+                                color: 'var(--text-primary)'
+                              }}
+                            >
+                              <span>{lt.type === 'page' ? '📄' : '💡'}</span>
+                              <span className="font-semibold max-w-[200px] truncate">{lt.title}</span>
+                              <span style={{ color: 'var(--text-secondary)' }}>· {lt.status.replace('_', ' ')}</span>
+                              <span style={{ color: 'var(--cyan)' }}>· {lt.assigneeName || 'Unclaimed'}</span>
+                            </span>
+                          ))}
+                        </div>
+                      )}
 
                       {reactionEntries.length > 0 && (
                         <div className="flex flex-wrap gap-1 pt-1">

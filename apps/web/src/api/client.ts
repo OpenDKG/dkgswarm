@@ -314,8 +314,15 @@ export class ApiClient {
 
   createInvitation(
     workspaceId: string,
-    input: { role: Role; moduleId?: string | null; label?: string; expiresInHours?: number }
-  ): Promise<{ id: string; token: string; role: Role; moduleId: string | null; expiresAt: string }> {
+    input: {
+      role: Role
+      moduleId?: string | null
+      label?: string
+      expiresInHours?: number
+      expiresInDays?: number
+      neverExpires?: boolean
+    }
+  ): Promise<{ id: string; token: string; role: Role; moduleId: string | null; expiresAt: string; neverExpires?: boolean }> {
     return this.request(`/api/v1/workspaces/${encodeURIComponent(workspaceId)}/invitations`, {
       method: 'POST',
       body: JSON.stringify(input)
@@ -1589,6 +1596,29 @@ export class ApiClient {
     )
   }
 
+  promoteGroupMessage(
+    groupId: string,
+    msgId: string,
+    input: {
+      target?: 'task' | 'page'
+      category?: 'code' | 'marketing' | 'research' | 'general'
+      difficulty?: 'easy' | 'medium' | 'hard'
+      title?: string
+    }
+  ): Promise<{ ok: boolean; node: NodeEnvelope; origin: Record<string, unknown>; ledgerEventId: string; ledgerHash: string }> {
+    return this.request(
+      `/api/v1/groups/${encodeURIComponent(groupId)}/messages/${encodeURIComponent(msgId)}/promote`,
+      {
+        method: 'POST',
+        body: JSON.stringify(input)
+      }
+    )
+  }
+
+  getGuardStatus(workspaceId: string): Promise<IronShroudGuardStatusDto> {
+    return this.request(`/api/v1/guard/status?workspaceId=${encodeURIComponent(workspaceId)}`)
+  }
+
   getGithubConnection(): Promise<GithubConnectionDto> {
     return this.request('/api/v1/github/connection')
   }
@@ -1792,6 +1822,36 @@ export interface GroupMessageDto {
   createdAt: string
   pinned?: boolean
   reactions?: Record<string, string[]>
+  provenance?: {
+    contentHash: string
+    ledgerEventId?: string | null
+    ledgerHash?: string | null
+    prevHash?: string | null
+  }
+  guard?: {
+    status: string
+    flags: string[]
+  }
+  linkedTasks?: Array<{
+    id: string
+    title: string
+    type: string
+    status: string
+    category?: string | null
+    assigneeName?: string | null
+    updatedAt: string
+  }>
+}
+
+export interface IronShroudGuardStatusDto {
+  workspaceId?: string
+  enabled: boolean
+  screenedMessages: number
+  promotedIdeas: number
+  secretsBlocked: number
+  unicodeSanitized: number
+  flaggedPrompts: number
+  desktopUrl: string
 }
 
 export interface SidekickStatusDto {

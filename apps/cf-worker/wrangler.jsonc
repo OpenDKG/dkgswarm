@@ -29,7 +29,7 @@
     }
   ],
   "vars": {
-    "WORKSPACE_VERSION": "1.2.0",
+    "WORKSPACE_VERSION": "1.3.0",
     "ALLOW_PUBLIC_REGISTER": "false",
     "RELAY_URL": "https://dkg-swarm-relay.dkgswarm.workers.dev",
     "AUTH_REGISTRY_URL": "https://auth.opendkg.org",

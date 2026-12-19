@@ -34,7 +34,10 @@ export function SettingsView(props: SettingsViewProps) {
   const [subscriptions, setSubscriptions] = useState<ModuleSubscriptionRow[]>([])
   const [inviteRole, setInviteRole] = useState<Role>('member')
   const [inviteLabel, setInviteLabel] = useState('')
+  const [inviteExpiry, setInviteExpiry] = useState<'1h' | '24h' | '7d' | '30d' | '90d' | '365d' | 'never' | 'custom'>('7d')
+  const [inviteCustomDays, setInviteCustomDays] = useState('14')
   const [issuedInviteToken, setIssuedInviteToken] = useState<string | null>(null)
+  const [issuedInviteExpiresLabel, setIssuedInviteExpiresLabel] = useState<string>('7 days')
   const [acceptToken, setAcceptToken] = useState('')
   const [agentName, setAgentName] = useState('')
   const [editingAgentId, setEditingAgentId] = useState<string | null>(null)
@@ -99,13 +102,37 @@ export function SettingsView(props: SettingsViewProps) {
     setError(null)
     setNotice(null)
     try {
+      const expiryOpts =
+        inviteExpiry === 'never'
+          ? { neverExpires: true }
+          : inviteExpiry === '1h'
+            ? { expiresInHours: 1 }
+            : inviteExpiry === '24h'
+              ? { expiresInHours: 24 }
+              : inviteExpiry === '7d'
+                ? { expiresInDays: 7 }
+                : inviteExpiry === '30d'
+                  ? { expiresInDays: 30 }
+                  : inviteExpiry === '90d'
+                    ? { expiresInDays: 90 }
+                    : inviteExpiry === '365d'
+                      ? { expiresInDays: 365 }
+                      : { expiresInDays: Math.min(Math.max(1, Math.round(Number(inviteCustomDays) || 7)), 3650) }
       const res = await props.api.createInvitation(props.workspaceId, {
         role: inviteRole,
-        label: inviteLabel
+        label: inviteLabel,
+        ...expiryOpts
       })
       setIssuedInviteToken(res.token)
+      setIssuedInviteExpiresLabel(
+        res.neverExpires || res.expiresAt?.startsWith('9999-')
+          ? 'never expires'
+          : res.expiresAt
+            ? `valid until ${new Date(res.expiresAt).toLocaleString()}`
+            : 'ready'
+      )
       setInviteLabel('')
-      setNotice('Invitation created. Copy the one-time token now.')
+      setNotice('Invitation created. Copy the link or code now.')
       await loadSettingsLists()
     } catch (err) {
       setError(formatErrorSentence(err))
@@ -796,10 +823,11 @@ export function SettingsView(props: SettingsViewProps) {
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-2">
           <form onSubmit={(e) => void createInvite(e)} className="space-y-2">
             <div className="text-xs font-medium">Create invitation</div>
-            <div className="flex gap-2">
+            <div className="flex flex-wrap gap-2">
               <select
                 value={inviteRole}
                 onChange={(e) => setInviteRole(e.target.value as Role)}
+                aria-label="Invite role"
                 className="rounded-[6px] border px-2 py-1 text-xs"
                 style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
               >
@@ -808,12 +836,40 @@ export function SettingsView(props: SettingsViewProps) {
                 <option value="maintainer">maintainer</option>
                 <option value="admin">admin</option>
               </select>
+              <select
+                value={inviteExpiry}
+                onChange={(e) => setInviteExpiry(e.target.value as typeof inviteExpiry)}
+                aria-label="Invite expiration"
+                className="rounded-[6px] border px-2 py-1 text-xs"
+                style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+              >
+                <option value="1h">1 hour</option>
+                <option value="24h">24 hours</option>
+                <option value="7d">7 days</option>
+                <option value="30d">30 days</option>
+                <option value="90d">90 days</option>
+                <option value="365d">1 year</option>
+                <option value="never">Never expires</option>
+                <option value="custom">Custom days…</option>
+              </select>
+              {inviteExpiry === 'custom' && (
+                <input
+                  type="number"
+                  min={1}
+                  max={3650}
+                  value={inviteCustomDays}
+                  onChange={(e) => setInviteCustomDays(e.target.value)}
+                  aria-label="Custom expiration days"
+                  className="w-16 rounded-[6px] border px-2 py-1 text-xs"
+                  style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+                />
+              )}
               <input
                 type="text"
                 value={inviteLabel}
                 onChange={(e) => setInviteLabel(e.target.value)}
                 placeholder="Label…"
-                className="flex-1 rounded-[6px] border px-2 py-1 text-xs"
+                className="flex-1 min-w-[120px] rounded-[6px] border px-2 py-1 text-xs"
                 style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
               />
               <button
@@ -834,7 +890,7 @@ export function SettingsView(props: SettingsViewProps) {
                   style={{ borderColor: 'var(--success)', backgroundColor: 'var(--surface-2)' }}
                 >
                   <div className="font-semibold" style={{ color: 'var(--success)' }}>
-                    🎟️ Invite Ready — send to a teammate or paste directly to an AI agent:
+                    🎟️ Invite Ready ({issuedInviteExpiresLabel}) — send to a teammate or paste directly to an AI agent:
                   </div>
                   <div className="font-mono text-xs break-all p-2 rounded border" style={{ borderColor: 'var(--border)', backgroundColor: 'var(--surface-1)' }}>
                     {inviteLink}
@@ -904,7 +960,14 @@ export function SettingsView(props: SettingsViewProps) {
                     <span>
                       <strong>{inv.role}</strong>
                       {inv.label ? ` · ${inv.label}` : ''} ·{' '}
-                      {inv.revokedAt ? 'revoked' : inv.acceptedAt ? 'accepted' : 'pending'}
+                      {inv.revokedAt ? 'revoked' : inv.acceptedAt ? 'accepted' : 'pending'} ·{' '}
+                      <span style={{ color: 'var(--text-secondary)' }}>
+                        {inv.expiresAt?.startsWith('9999-')
+                          ? 'Never expires'
+                          : inv.expiresAt
+                            ? `Expires ${new Date(inv.expiresAt).toLocaleDateString()}`
+                            : ''}
+                      </span>
                     </span>
                     {pending && (
                       <button
