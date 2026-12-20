@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import { useState, type FormEvent } from 'react'
+import { useEffect, useState, type FormEvent } from 'react'
 import { formatErrorSentence, type ApiClient } from '../api/client'
 import type { MemberRow, NodeEnvelope } from '../api/types'
 import { PrincipalBadge } from '../components/PrincipalBadge'
@@ -51,6 +51,38 @@ export function TaskBoardView(props: TaskBoardViewProps) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
+  const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null)
+
+  const selectedTask = selectedTaskId ? props.tasks.find((t) => t.id === selectedTaskId) ?? null : null
+
+  useEffect(() => {
+    if (!selectedTask) return
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setSelectedTaskId(null)
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [selectedTask])
+
+  const getTaskPreview = (task: NodeEnvelope): string => {
+    const cleanBody = (task.body ?? '').replace(/\s+/g, ' ').trim()
+    if (cleanBody) {
+      return cleanBody.length > 220 ? `${cleanBody.slice(0, 217)}…` : cleanBody
+    }
+    const criteriaList = Array.isArray(task.meta.acceptanceCriteria)
+      ? task.meta.acceptanceCriteria.filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+      : []
+    if (criteriaList.length > 0) {
+      const joined = criteriaList.join('; ')
+      return joined.length > 220 ? `${joined.slice(0, 217)}…` : joined
+    }
+    return ''
+  }
+
+  const getTaskHoverTitle = (task: NodeEnvelope): string => {
+    const preview = getTaskPreview(task)
+    return preview ? `${preview}\n\nClick to view full details` : 'Click to view full task details'
+  }
 
   const sendTaskToSidekick = async (task: NodeEnvelope) => {
     setBusy(true)
@@ -237,7 +269,14 @@ export function TaskBoardView(props: TaskBoardViewProps) {
   const filteredTasks = props.tasks.filter((task) => {
     if (hideClosed && (task.status === 'done' || task.status === 'archived')) return false
     const q = searchQuery.trim().toLowerCase()
-    if (q && !task.title.toLowerCase().includes(q) && !task.key.toLowerCase().includes(q)) return false
+    if (
+      q &&
+      !task.title.toLowerCase().includes(q) &&
+      !task.key.toLowerCase().includes(q) &&
+      !(task.body ?? '').toLowerCase().includes(q)
+    ) {
+      return false
+    }
     if (ownerFilter === 'all') return true
     const assigneeId = typeof task.meta.assignee === 'string' && task.meta.assignee ? task.meta.assignee : task.leaseOwner
     if (ownerFilter === 'unassigned') return !assigneeId
@@ -415,7 +454,26 @@ export function TaskBoardView(props: TaskBoardViewProps) {
             <tbody>
               {filteredTasks.map((task) => (
                 <tr key={task.id} className="border-b" style={{ borderColor: 'var(--border)' }}>
-                  <td className="px-3 py-2 font-medium">{task.title}</td>
+                  <td className="px-3 py-2 font-medium max-w-md">
+                    <button
+                      type="button"
+                      onClick={() => setSelectedTaskId(task.id)}
+                      title={getTaskHoverTitle(task)}
+                      className="text-left font-medium hover:underline cursor-pointer block"
+                      style={{ color: 'var(--text-primary)' }}
+                    >
+                      {task.title}
+                    </button>
+                    {getTaskPreview(task) && (
+                      <div
+                        className="text-[11px] truncate mt-0.5"
+                        style={{ color: 'var(--text-secondary)' }}
+                        title={getTaskHoverTitle(task)}
+                      >
+                        {getTaskPreview(task)}
+                      </div>
+                    )}
+                  </td>
                   <td className="px-3 py-2 font-mono uppercase text-xs">{task.status.replace('_', ' ')}</td>
                   <td className="px-3 py-2">
                     <PrincipalBadge
@@ -425,6 +483,14 @@ export function TaskBoardView(props: TaskBoardViewProps) {
                     />
                   </td>
                   <td className="px-3 py-2 text-right space-x-1.5 whitespace-nowrap">
+                    <button
+                      type="button"
+                      onClick={() => setSelectedTaskId(task.id)}
+                      className="px-2 py-0.5 rounded border cursor-pointer"
+                      style={{ borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+                    >
+                      Details
+                    </button>
                     {task.status !== 'done' && (
                       <button
                         type="button"
@@ -563,7 +629,15 @@ export function TaskBoardView(props: TaskBoardViewProps) {
                       style={{ backgroundColor: 'var(--surface-2)', borderColor: 'var(--border)' }}
                     >
                       <div className="flex flex-wrap items-center justify-between gap-1.5">
-                        <div className="font-semibold text-[15.5px] leading-snug">{task.title}</div>
+                        <button
+                          type="button"
+                          onClick={() => setSelectedTaskId(task.id)}
+                          title={getTaskHoverTitle(task)}
+                          className="text-left font-semibold text-[15.5px] leading-snug hover:underline cursor-pointer break-words min-w-0"
+                          style={{ color: 'var(--text-primary)' }}
+                        >
+                          {task.title}
+                        </button>
                         {typeof task.meta.parentTaskId === 'string' && task.meta.parentTaskId && (
                           <span
                             className="px-2 py-0.5 rounded-full border text-xs"
@@ -573,6 +647,17 @@ export function TaskBoardView(props: TaskBoardViewProps) {
                           </span>
                         )}
                       </div>
+                      {getTaskPreview(task) && (
+                        <button
+                          type="button"
+                          onClick={() => setSelectedTaskId(task.id)}
+                          title={getTaskHoverTitle(task)}
+                          className="block w-full text-left text-xs leading-relaxed line-clamp-2 cursor-pointer"
+                          style={{ color: 'var(--text-secondary)' }}
+                        >
+                          {getTaskPreview(task)}
+                        </button>
+                      )}
                       {(() => {
                         const activeOwnerId =
                           task.leaseOwner ||
@@ -627,6 +712,15 @@ export function TaskBoardView(props: TaskBoardViewProps) {
                                 ✓ Done
                               </button>
                             )}
+                            <button
+                              type="button"
+                              onClick={() => setSelectedTaskId(task.id)}
+                              title="View full task details"
+                              className="px-2.5 py-1 rounded border cursor-pointer"
+                              style={{ borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+                            >
+                              Details
+                            </button>
                             <button
                               type="button"
                               disabled={busy}
@@ -758,6 +852,15 @@ export function TaskBoardView(props: TaskBoardViewProps) {
                             </button>
                             <button
                               type="button"
+                              onClick={() => setSelectedTaskId(task.id)}
+                              title="View full task details"
+                              className="px-2.5 py-1 rounded border cursor-pointer"
+                              style={{ borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+                            >
+                              Details
+                            </button>
+                            <button
+                              type="button"
                               disabled={busy}
                               onClick={() => void deleteTask(task)}
                               title="Delete this task"
@@ -765,6 +868,15 @@ export function TaskBoardView(props: TaskBoardViewProps) {
                               style={{ borderColor: 'var(--danger)', color: 'var(--danger)' }}
                             >
                               Delete
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setSelectedTaskId(task.id)}
+                              title="View full task details"
+                              className="px-2 py-0.5 rounded border cursor-pointer"
+                              style={{ borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+                            >
+                              Details
                             </button>
                             <button
                               type="button"
@@ -955,6 +1067,213 @@ export function TaskBoardView(props: TaskBoardViewProps) {
           )
         })}
       </div>
+      )}
+
+      {selectedTask && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4"
+          style={{ backgroundColor: 'rgba(0, 0, 0, 0.55)' }}
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setSelectedTaskId(null)
+          }}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="task-detail-modal-title"
+            className="w-full max-w-2xl max-h-[85vh] flex flex-col rounded-2xl border shadow-2xl overflow-hidden"
+            style={{
+              backgroundColor: 'var(--surface-1)',
+              borderColor: 'var(--border)',
+              color: 'var(--text-primary)'
+            }}
+          >
+            <div
+              className="flex items-start justify-between gap-3 px-5 py-4 border-b"
+              style={{ borderColor: 'var(--border)' }}
+            >
+              <div className="min-w-0 space-y-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span
+                    className="px-2 py-0.5 rounded-full border font-mono uppercase text-[11px]"
+                    style={{ borderColor: 'var(--border)', color: 'var(--text-secondary)' }}
+                  >
+                    {selectedTask.status.replace('_', ' ')}
+                  </span>
+                  {typeof selectedTask.meta.difficulty === 'string' && selectedTask.meta.difficulty && (
+                    <span
+                      className="px-2 py-0.5 rounded-full border text-[11px]"
+                      style={{ borderColor: 'var(--border)', color: 'var(--text-secondary)' }}
+                    >
+                      {selectedTask.meta.difficulty}
+                    </span>
+                  )}
+                  <span className="font-mono text-[11px]" style={{ color: 'var(--text-disabled)' }}>
+                    {selectedTask.id}
+                  </span>
+                </div>
+                <h2 id="task-detail-modal-title" className="text-lg font-bold leading-snug break-words">
+                  {selectedTask.title}
+                </h2>
+              </div>
+              <button
+                type="button"
+                aria-label="Close task details"
+                onClick={() => setSelectedTaskId(null)}
+                className="px-2.5 py-1 rounded-lg border text-xs cursor-pointer shrink-0"
+                style={{ borderColor: 'var(--border)', color: 'var(--text-secondary)' }}
+              >
+                ✕
+              </button>
+            </div>
+
+            <div className="p-5 space-y-4 overflow-y-auto flex-1 min-h-0">
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                <span
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border"
+                  style={{ borderColor: 'var(--border)', backgroundColor: 'var(--surface-2)' }}
+                >
+                  <span style={{ color: 'var(--text-secondary)' }}>Owner:</span>
+                  <PrincipalBadge
+                    principalId={
+                      selectedTask.leaseOwner ||
+                      (typeof selectedTask.meta.assignee === 'string' && selectedTask.meta.assignee) ||
+                      null
+                    }
+                    members={members}
+                    emptyLabel="Unassigned"
+                  />
+                </span>
+                {typeof selectedTask.meta.pipeline === 'string' && selectedTask.meta.pipeline && (
+                  <span
+                    className="px-2.5 py-1 rounded-full border"
+                    style={{ borderColor: 'var(--border)', color: 'var(--text-secondary)' }}
+                  >
+                    Pipeline: {selectedTask.meta.pipeline}
+                  </span>
+                )}
+                {Array.isArray(selectedTask.meta.tags) &&
+                  selectedTask.meta.tags
+                    .filter((tag): tag is string => typeof tag === 'string' && tag.trim().length > 0)
+                    .map((tag) => (
+                      <span
+                        key={tag}
+                        className="px-2 py-0.5 rounded-full border"
+                        style={{ borderColor: 'var(--border)', color: 'var(--text-secondary)' }}
+                      >
+                        #{tag}
+                      </span>
+                    ))}
+              </div>
+
+              <div className="space-y-1.5">
+                <div className="text-xs font-semibold uppercase tracking-wider" style={{ color: 'var(--text-secondary)' }}>
+                  Details
+                </div>
+                {selectedTask.body && selectedTask.body.trim() ? (
+                  <div
+                    className="rounded-xl border p-3.5 text-sm leading-relaxed whitespace-pre-wrap break-words"
+                    style={{
+                      backgroundColor: 'var(--surface-2)',
+                      borderColor: 'var(--border)',
+                      color: 'var(--text-primary)'
+                    }}
+                  >
+                    {selectedTask.body}
+                  </div>
+                ) : (
+                  <p className="text-sm italic" style={{ color: 'var(--text-disabled)' }}>
+                    No description provided.
+                  </p>
+                )}
+              </div>
+
+              {Array.isArray(selectedTask.meta.acceptanceCriteria) &&
+                selectedTask.meta.acceptanceCriteria.filter((c): c is string => typeof c === 'string' && c.trim().length > 0)
+                  .length > 0 && (
+                  <div className="space-y-1.5">
+                    <div
+                      className="text-xs font-semibold uppercase tracking-wider"
+                      style={{ color: 'var(--text-secondary)' }}
+                    >
+                      Acceptance Criteria
+                    </div>
+                    <ul
+                      className="list-disc pl-5 space-y-1 text-sm"
+                      style={{ color: 'var(--text-primary)' }}
+                    >
+                      {selectedTask.meta.acceptanceCriteria
+                        .filter((c): c is string => typeof c === 'string' && c.trim().length > 0)
+                        .map((criterion, idx) => (
+                          <li key={idx}>{criterion}</li>
+                        ))}
+                    </ul>
+                  </div>
+                )}
+            </div>
+
+            <div
+              className="flex flex-wrap items-center justify-between gap-2 px-5 py-3 border-t text-xs"
+              style={{ borderColor: 'var(--border)', backgroundColor: 'var(--surface-2)' }}
+            >
+              <div className="flex flex-wrap gap-1.5">
+                {!selectedTask.leaseOwner && selectedTask.status !== 'done' && (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void claim(selectedTask.id)}
+                    className="px-2.5 py-1 rounded border font-medium cursor-pointer"
+                    style={{ borderColor: 'var(--accent)', color: 'var(--accent)' }}
+                  >
+                    Claim
+                  </button>
+                )}
+                {selectedTask.leaseOwner === props.principalId && (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void release(selectedTask.id)}
+                    className="px-2.5 py-1 rounded border cursor-pointer"
+                    style={{ borderColor: 'var(--border)' }}
+                  >
+                    Release
+                  </button>
+                )}
+                {selectedTask.status !== 'done' && (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void transition(selectedTask.id, 'done')}
+                    className="px-2.5 py-1 rounded border font-medium cursor-pointer"
+                    style={{ borderColor: 'var(--success)', color: 'var(--success)' }}
+                  >
+                    ✓ Done
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    const target = selectedTask
+                    setSelectedTaskId(null)
+                    props.onOpenDrawer(target, 'chat')
+                  }}
+                  className="px-2.5 py-1 rounded border cursor-pointer"
+                  style={{ borderColor: 'var(--border)', color: 'var(--text-secondary)' }}
+                >
+                  Open Chat
+                </button>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSelectedTaskId(null)}
+                className="px-3 py-1 rounded border cursor-pointer"
+                style={{ borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+              >
+                Close
+              </button>
+            </div>
+          </div>
+        </div>
       )}
     </section>
   )
