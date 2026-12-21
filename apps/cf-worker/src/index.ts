@@ -1444,6 +1444,12 @@ async function handleMcp(request: Request, env: Env, principal: PrincipalRow): P
     }
 
     if (toolName === 'submit_for_human_review') {
+      const parseMetaObject = (raw: string | null | undefined): Record<string, unknown> => {
+        const parsed = safeJsonParse<unknown>(raw, {})
+        return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+          ? (parsed as Record<string, unknown>)
+          : {}
+      }
       const taskId = String(args.taskId ?? '').trim()
       const summary = String(args.summary ?? '').trim()
       const artifacts = typeof args.artifacts === 'string' ? args.artifacts.trim() : ''
@@ -1454,40 +1460,158 @@ async function handleMcp(request: Request, env: Env, principal: PrincipalRow): P
         .bind(taskId, scope.workspace.id)
         .first<NodeDbRow>()
       if (!existing) return rpcErr(-32004, 'Task not found.')
+      if (existing.type !== 'task') {
+        return rpcErr(-32602, `Node "${taskId}" is of type "${existing.type}", not "task".`)
+      }
       const now = new Date().toISOString()
       const reviewBlock = `\n\n---\n### 🤖 Agent Deliverable (${principal.name} · ${now.slice(0, 16)})\n${summary}${artifacts ? `\n\n**Artifacts / Links:**\n${artifacts}` : ''}`
       await env.DB.prepare(
-        `UPDATE nodes SET status = 'awaiting_review', body = ?, version = version + 1, updated_by = ?, updated_at = ? WHERE id = ?`
+        `UPDATE nodes SET status = 'awaiting_review', body = ?, version = version + 1, updated_by = ?, updated_at = ?
+         WHERE id = ? AND workspace_id = ? AND type = 'task' AND deleted_at IS NULL`
       )
-        .bind(`${existing.body || ''}${reviewBlock}`, principal.id, now, taskId)
+        .bind(`${existing.body || ''}${reviewBlock}`, principal.id, now, taskId, scope.workspace.id)
         .run()
-      const handoffId = uid('hnd')
-      await env.DB.prepare(
-        `INSERT INTO nodes (id, workspace_id, project_id, module_id, type, key, title, body, status, version, meta_json, created_by, updated_by, created_at, updated_at)
-         VALUES (?, ?, ?, ?, 'handoff', ?, ?, ?, 'pending', 1, ?, ?, ?, ?, ?)`
+
+      const handoffTitle = `Human Review: ${existing.title}`
+      const handoffBody = `${summary}${artifacts ? `\n\n${artifacts}` : ''}`
+      const pendingRows = await env.DB.prepare(
+        `SELECT * FROM nodes
+         WHERE workspace_id = ?
+           AND type = 'handoff'
+           AND status = 'pending'
+           AND deleted_at IS NULL
+           AND CASE WHEN json_valid(meta_json) = 1 THEN json_extract(meta_json, '$.relatedTaskId') END = ?
+         ORDER BY updated_at DESC, created_at DESC, id DESC`
       )
-        .bind(
-          handoffId,
-          scope.workspace.id,
-          existing.project_id,
-          existing.module_id,
-          `handoff/${slugify(existing.title)}-${handoffId.slice(-4)}`,
-          `Human Review: ${existing.title}`,
-          `${summary}${artifacts ? `\n\n${artifacts}` : ''}`,
-          JSON.stringify({ relatedTaskId: taskId, fromAgent: principal.name }),
-          principal.id,
-          principal.id,
-          now,
-          now
+        .bind(scope.workspace.id, taskId)
+        .all<NodeDbRow>()
+      const pendingHandoffs = pendingRows.results
+
+      let handoffId = ''
+      let updatedExisting = false
+      const supersededHandoffIds: string[] = []
+
+      if (pendingHandoffs.length > 0) {
+        const primary = pendingHandoffs[0]!
+        const prevMeta = parseMetaObject(primary.meta_json)
+        const prevCount =
+          typeof prevMeta.submissionCount === 'number' &&
+          Number.isFinite(prevMeta.submissionCount) &&
+          prevMeta.submissionCount >= 1
+            ? Math.floor(prevMeta.submissionCount)
+            : 1
+        const nextMeta = {
+          ...prevMeta,
+          relatedTaskId: taskId,
+          fromAgent: principal.name,
+          submissionCount: prevCount + 1,
+          lastSubmittedAt: now,
+          lastSubmittedBy: principal.name
+        }
+        const updateRes = await env.DB.prepare(
+          `UPDATE nodes
+           SET title = ?, body = ?, meta_json = ?, version = version + 1, updated_by = ?, updated_at = ?
+           WHERE id = ? AND workspace_id = ? AND type = 'handoff' AND status = 'pending' AND deleted_at IS NULL`
         )
-        .run()
+          .bind(
+            handoffTitle,
+            handoffBody,
+            JSON.stringify(nextMeta),
+            principal.id,
+            now,
+            primary.id,
+            scope.workspace.id
+          )
+          .run()
+
+        if (Number(updateRes.meta?.changes ?? 0) > 0) {
+          handoffId = primary.id
+          updatedExisting = true
+          const existingRev = await env.DB.prepare(
+            `SELECT id FROM node_revisions WHERE node_id = ? AND version = ? LIMIT 1`
+          )
+            .bind(primary.id, primary.version)
+            .first<{ id: string }>()
+          if (!existingRev) {
+            await env.DB.prepare(
+              `INSERT INTO node_revisions (id, node_id, workspace_id, version, title, body, status, meta_json, actor_id, created_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+            )
+              .bind(
+                uid('rev'),
+                primary.id,
+                scope.workspace.id,
+                primary.version,
+                primary.title,
+                primary.body,
+                primary.status,
+                primary.meta_json,
+                primary.updated_by,
+                primary.updated_at
+              )
+              .run()
+          }
+        }
+      }
+
+      if (!handoffId) {
+        handoffId = uid('hnd')
+        await env.DB.prepare(
+          `INSERT INTO nodes (id, workspace_id, project_id, module_id, type, key, title, body, status, version, meta_json, created_by, updated_by, created_at, updated_at)
+           VALUES (?, ?, ?, ?, 'handoff', ?, ?, ?, 'pending', 1, ?, ?, ?, ?, ?)`
+        )
+          .bind(
+            handoffId,
+            scope.workspace.id,
+            existing.project_id,
+            existing.module_id,
+            `handoff/${slugify(existing.title)}-${handoffId.slice(-4)}`,
+            handoffTitle,
+            handoffBody,
+            JSON.stringify({ relatedTaskId: taskId, fromAgent: principal.name, submissionCount: 1 }),
+            principal.id,
+            principal.id,
+            now,
+            now
+          )
+          .run()
+      }
+
+      for (const dup of pendingHandoffs.slice(1)) {
+        const dupMeta = parseMetaObject(dup.meta_json)
+        const nextDupMeta = {
+          ...dupMeta,
+          supersededByHandoffId: handoffId,
+          resolvedBy: principal.name,
+          resolvedAt: now,
+          resolutionNote: `Superseded by resubmission on handoff ${handoffId}`
+        }
+        const dupUpdateRes = await env.DB.prepare(
+          `UPDATE nodes
+           SET status = 'dismissed', meta_json = ?, version = version + 1, updated_by = ?, updated_at = ?
+           WHERE id = ? AND workspace_id = ? AND type = 'handoff' AND status = 'pending' AND deleted_at IS NULL`
+        )
+          .bind(JSON.stringify(nextDupMeta), principal.id, now, dup.id, scope.workspace.id)
+          .run()
+        if (Number(dupUpdateRes.meta?.changes ?? 0) > 0) {
+          supersededHandoffIds.push(dup.id)
+        }
+      }
+
       await appendLedger(env, {
         workspaceId: scope.workspace.id,
         actor: principal,
         action: 'task.submitted_for_review',
         targetType: 'task',
         targetId: taskId,
-        summary: `${principal.name} submitted "${existing.title}" for Human-in-the-Loop review`
+        summary: updatedExisting
+          ? `${principal.name} updated review submission for "${existing.title}" (handoff ${handoffId})`
+          : `${principal.name} submitted "${existing.title}" for Human-in-the-Loop review`,
+        meta: {
+          handoffId,
+          updatedExisting,
+          ...(supersededHandoffIds.length > 0 ? { supersededHandoffIds } : {})
+        }
       })
       return textResult({ ok: true, taskId, status: 'awaiting_review', handoffId })
     }
