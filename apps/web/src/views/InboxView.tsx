@@ -1,8 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import { useState, type FormEvent } from 'react'
+import { useEffect, useMemo, useState, type FormEvent } from 'react'
 import { formatErrorSentence, type ApiClient } from '../api/client'
 import type { MemberRow, NodeEnvelope } from '../api/types'
 import { setOpenDkgDragData, slugifyKey } from '../lib/dnd'
+import {
+  isAutoReviewHandoff,
+  isExplicitlyFlaggedHumanReview,
+  isHandoffActionable,
+  isHandoffResolved,
+  isHumanReviewInboxItem
+} from '../lib/inbox'
 
 interface InboxViewProps {
   api: ApiClient
@@ -21,11 +28,50 @@ export function InboxView(props: InboxViewProps) {
   const [summary, setSummary] = useState('')
   const [blocker, setBlocker] = useState('')
   const [nextStep, setNextStep] = useState('')
-  const [inboxFilter, setInboxFilter] = useState<'all' | 'pending' | 'agent' | 'human'>('all')
+  const [inboxFilter, setInboxFilter] = useState<'human_review' | 'auto_review' | 'resolved' | 'all' | 'agent' | 'human'>('human_review')
   const [inboxSort, setInboxSort] = useState<'newest' | 'oldest' | 'sender' | 'status'>('newest')
+  const [resolvedItems, setResolvedItems] = useState<NodeEnvelope[]>([])
+  const [resolvedLoaded, setResolvedLoaded] = useState(false)
+  const [loadingResolved, setLoadingResolved] = useState(false)
+  const [resolvedRefreshNonce, setResolvedRefreshNonce] = useState(0)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
+
+  useEffect(() => {
+    setResolvedItems([])
+    setResolvedLoaded(false)
+    setLoadingResolved(false)
+  }, [props.workspaceId])
+
+  useEffect(() => {
+    if (inboxFilter !== 'resolved' && inboxFilter !== 'all') return
+    let cancelled = false
+    setLoadingResolved(true)
+    props.api
+      .listInbox(props.workspaceId, { includeResolved: true })
+      .then((res) => {
+        if (cancelled) return
+        setResolvedItems(res.items)
+        setResolvedLoaded(true)
+      })
+      .catch((err) => {
+        if (cancelled) return
+        setError(formatErrorSentence(err))
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingResolved(false)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [props.api, props.workspaceId, inboxFilter, resolvedRefreshNonce])
+
+  const triggerResolvedRefreshIfLoaded = () => {
+    if (resolvedLoaded || inboxFilter === 'resolved' || inboxFilter === 'all') {
+      setResolvedRefreshNonce((n) => n + 1)
+    }
+  }
 
   const approveWorkflowHandoff = async (handoff: NodeEnvelope) => {
     const workflowId = typeof handoff.meta.workflowId === 'string' ? handoff.meta.workflowId : ''
@@ -39,10 +85,14 @@ export function InboxView(props: InboxViewProps) {
         humanApproved: true
       })
       await props.api.closeHandoff(handoff.id)
+      setResolvedItems((prev) =>
+        prev.map((item) => (item.id === handoff.id ? { ...item, status: 'closed' } : item))
+      )
       setNotice(
         `Curator approved "${handoff.title}". Workflow run ${res.run.id} completed (${res.run.steps.length} steps).`
       )
       await props.onChanged()
+      triggerResolvedRefreshIfLoaded()
     } catch (err) {
       setError(formatErrorSentence(err))
     } finally {
@@ -51,11 +101,28 @@ export function InboxView(props: InboxViewProps) {
   }
 
   const memberById = new Map(props.members.map((m) => [m.principalId, m]))
-  const filteredHandoffs = props.handoffs
+  const isFromAgent = (handoff: NodeEnvelope): boolean =>
+    memberById.get(handoff.createdBy)?.kind === 'agent' ||
+    (typeof handoff.meta.fromAgent === 'string' && handoff.meta.fromAgent.trim().length > 0)
+
+  const mergedHandoffs = useMemo(() => {
+    const byId = new Map<string, NodeEnvelope>()
+    for (const h of resolvedItems) byId.set(h.id, h)
+    for (const h of props.handoffs) byId.set(h.id, h)
+    return Array.from(byId.values())
+  }, [props.handoffs, resolvedItems])
+
+  const humanReviewItems = mergedHandoffs.filter(isHumanReviewInboxItem)
+  const autoReviewItems = mergedHandoffs.filter((h) => !isHandoffResolved(h) && isAutoReviewHandoff(h))
+  const resolvedTabItems = mergedHandoffs.filter(isHandoffResolved)
+
+  const filteredHandoffs = mergedHandoffs
     .filter((h) => {
-      if (inboxFilter === 'pending') return h.status === 'sent'
-      if (inboxFilter === 'agent') return memberById.get(h.createdBy)?.kind === 'agent'
-      if (inboxFilter === 'human') return (memberById.get(h.createdBy)?.kind ?? 'human') === 'human'
+      if (inboxFilter === 'human_review') return isHumanReviewInboxItem(h)
+      if (inboxFilter === 'auto_review') return !isHandoffResolved(h) && isAutoReviewHandoff(h)
+      if (inboxFilter === 'resolved') return isHandoffResolved(h)
+      if (inboxFilter === 'agent') return !isHandoffResolved(h) && isFromAgent(h)
+      if (inboxFilter === 'human') return !isHandoffResolved(h) && !isFromAgent(h)
       return true
     })
     .sort((a, b) => {
@@ -123,7 +190,11 @@ export function InboxView(props: InboxViewProps) {
     setError(null)
     try {
       await props.api.ackHandoff(id)
+      setResolvedItems((prev) =>
+        prev.map((item) => (item.id === id ? { ...item, status: 'acknowledged' } : item))
+      )
       await props.onChanged()
+      triggerResolvedRefreshIfLoaded()
     } catch (err) {
       setError(formatErrorSentence(err))
     } finally {
@@ -136,7 +207,11 @@ export function InboxView(props: InboxViewProps) {
     setError(null)
     try {
       await props.api.closeHandoff(id)
+      setResolvedItems((prev) =>
+        prev.map((item) => (item.id === id ? { ...item, status: 'closed' } : item))
+      )
       await props.onChanged()
+      triggerResolvedRefreshIfLoaded()
     } catch (err) {
       setError(formatErrorSentence(err))
     } finally {
@@ -158,8 +233,15 @@ export function InboxView(props: InboxViewProps) {
         <div className="flex flex-wrap items-center gap-1.5">
           {(
             [
-              ['all', `All (${props.handoffs.length})`],
-              ['pending', `Needs Action (${props.handoffs.filter((h) => h.status === 'sent').length})`],
+              ['human_review', `Needs Human Review (${humanReviewItems.length})`],
+              ['auto_review', `Auto Reviews (${autoReviewItems.length})`],
+              [
+                'resolved',
+                resolvedLoaded || resolvedTabItems.length > 0
+                  ? `Resolved (${resolvedTabItems.length})`
+                  : 'Resolved'
+              ],
+              ['all', resolvedLoaded ? `All (${mergedHandoffs.length})` : 'All'],
               ['agent', 'From Agents'],
               ['human', 'From Humans']
             ] as const
@@ -213,18 +295,35 @@ export function InboxView(props: InboxViewProps) {
       )}
 
       <div className="space-y-3">
-        {filteredHandoffs.length === 0 ? (
+        {loadingResolved && (inboxFilter === 'resolved' || inboxFilter === 'all') && filteredHandoffs.length === 0 ? (
           <div className="rounded-[10px] border p-5 text-sm" style={{ backgroundColor: 'var(--surface-1)', borderColor: 'var(--border)', color: 'var(--text-secondary)' }}>
-            Inbox clear. No pending handoffs require your response right now.
+            Loading resolved history…
+          </div>
+        ) : filteredHandoffs.length === 0 ? (
+          <div className="rounded-[10px] border p-5 text-sm" style={{ backgroundColor: 'var(--surface-1)', borderColor: 'var(--border)', color: 'var(--text-secondary)' }}>
+            {inboxFilter === 'auto_review'
+              ? 'No automated agent reviews are waiting right now.'
+              : inboxFilter === 'resolved'
+                ? 'No resolved handoffs found.'
+                : 'Inbox clear. No pending handoffs require your response right now.'}
           </div>
         ) : (
           filteredHandoffs.map((handoff) => {
             const ageHours = (Date.now() - new Date(handoff.createdAt).getTime()) / 3_600_000
-            const overdue = handoff.status === 'sent' && ageHours >= 24
+            const resolved = isHandoffResolved(handoff)
+            const actionable = isHandoffActionable(handoff)
+            const overdue = actionable && ageHours >= 24
+            const autoReview = isAutoReviewHandoff(handoff)
+            const explicitHumanReview = !autoReview && isExplicitlyFlaggedHumanReview(handoff)
             const blockers = Array.isArray(handoff.meta.blockers) ? (handoff.meta.blockers as string[]) : []
             const nextSteps = Array.isArray(handoff.meta.nextSteps) ? (handoff.meta.nextSteps as string[]) : []
             const sender = memberById.get(handoff.createdBy)
-            const fromAgent = sender?.kind === 'agent'
+            const fromAgent = isFromAgent(handoff)
+            const fromAgentLabel =
+              sender?.displayName ??
+              (typeof handoff.meta.fromAgent === 'string' && handoff.meta.fromAgent.trim()
+                ? handoff.meta.fromAgent
+                : 'AI')
 
             return (
               <div
@@ -255,9 +354,25 @@ export function InboxView(props: InboxViewProps) {
                         color: fromAgent ? '#a78bfa' : '#34d399'
                       }}
                     >
-                      {fromAgent ? `Agent · ${sender?.displayName ?? 'AI'}` : sender?.displayName ?? 'Teammate'}
+                      {fromAgent ? `Agent · ${fromAgentLabel}` : sender?.displayName ?? 'Teammate'}
                     </span>
                     <span className="text-sm font-semibold">{handoff.title}</span>
+                    {autoReview && (
+                      <span
+                        className="px-2 py-0.5 rounded text-xs font-medium"
+                        style={{ backgroundColor: 'var(--surface-2)', color: 'var(--text-secondary)' }}
+                      >
+                        Auto Review
+                      </span>
+                    )}
+                    {explicitHumanReview && (
+                      <span
+                        className="px-2 py-0.5 rounded text-xs font-medium"
+                        style={{ backgroundColor: 'rgba(245, 158, 11, 0.14)', color: 'var(--warning)' }}
+                      >
+                        Human Review
+                      </span>
+                    )}
                     <span className="px-2 py-0.5 rounded border text-xs" style={{ borderColor: 'var(--border)' }}>
                       {handoff.status}
                     </span>
@@ -287,7 +402,7 @@ export function InboxView(props: InboxViewProps) {
                 )}
 
                 <div className="flex flex-wrap gap-2 pt-1">
-                  {typeof handoff.meta.workflowId === 'string' && handoff.meta.workflowId && handoff.status !== 'closed' && (
+                  {typeof handoff.meta.workflowId === 'string' && handoff.meta.workflowId && !resolved && (
                     <button
                       type="button"
                       disabled={busy}
@@ -299,7 +414,7 @@ export function InboxView(props: InboxViewProps) {
                       ✓ Approve &amp; Run SWM
                     </button>
                   )}
-                  {handoff.status === 'sent' && (
+                  {actionable && (
                     <button
                       type="button"
                       disabled={busy}
@@ -310,7 +425,7 @@ export function InboxView(props: InboxViewProps) {
                       Acknowledge
                     </button>
                   )}
-                  {handoff.status !== 'closed' && (
+                  {!resolved && (
                     <button
                       type="button"
                       disabled={busy}
@@ -346,8 +461,10 @@ export function InboxView(props: InboxViewProps) {
                       setBusy(true)
                       try {
                         await props.api.deleteNode(handoff.id, handoff.version)
+                        setResolvedItems((prev) => prev.filter((item) => item.id !== handoff.id))
                         setNotice(`Deleted handoff "${handoff.title}".`)
                         await props.onChanged()
+                        triggerResolvedRefreshIfLoaded()
                       } catch (err) {
                         setError(formatErrorSentence(err))
                       } finally {

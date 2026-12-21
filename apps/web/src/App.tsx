@@ -23,6 +23,7 @@ import { Topbar } from './components/Topbar'
 import { ViewErrorBoundary } from './components/ViewErrorBoundary'
 import { useKeyboardShortcuts } from './hooks/useKeyboardShortcuts'
 import { slugifyKey, type DragItemPayload } from './lib/dnd'
+import { isHumanReviewInboxItem } from './lib/inbox'
 import { parseRoute, routeToPath, type AppRoute } from './lib/routes'
 import { shouldClearStoredToken } from './lib/auth-errors'
 import { DocumentsView } from './views/DocumentsView'
@@ -73,6 +74,7 @@ export function App() {
 
   const [nodes, setNodes] = useState<NodeEnvelope[]>([])
   const [inbox, setInbox] = useState<NodeEnvelope[]>([])
+  const activeHumanInbox = useMemo(() => inbox.filter(isHumanReviewInboxItem), [inbox])
   const [members, setMembers] = useState<MemberRow[]>([])
   const [radar, setRadar] = useState<RadarEntry[]>([])
 
@@ -550,7 +552,7 @@ export function App() {
     !workspaceLoading &&
     Boolean(loadError) &&
     (currentModule ? nodes.filter((n) => n.moduleId === currentModule.id).length === 0 : nodes.length === 0) &&
-    inbox.length === 0
+    activeHumanInbox.length === 0
 
   return (
     <div className="h-screen flex flex-col overflow-hidden" style={{ backgroundColor: 'var(--bg)', color: 'var(--text-primary)' }}>
@@ -672,7 +674,7 @@ export function App() {
           selectedProjectId={selectedProjectId}
           selectedModuleId={selectedModuleId}
           route={route}
-          inboxUnread={inbox.length}
+          inboxUnread={activeHumanInbox.length}
           sidekickChatOpen={sidekickChatOpen}
           onToggleSidekickChat={() => setSidekickChatOpen((prev) => !prev)}
           onSelectWorkspace={(wsId) => {
@@ -710,7 +712,7 @@ export function App() {
               hasProject={Boolean(selectedProjectId)}
               selectedModule={currentModule}
               nodes={nodes}
-              inbox={inbox}
+              inbox={activeHumanInbox}
               radar={radar}
               members={members}
               loading={workspaceLoading}

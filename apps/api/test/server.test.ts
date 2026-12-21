@@ -784,6 +784,78 @@ describe('agent hub', () => {
       await fetch(`${ctx.base}/api/v1/inbox?workspaceId=${ctx.ids.workspaceId}`, { headers: auth(ctx.tokens.viewer) })
     ).json()) as { items: NodeEnvelope[] }
     expect(after.items).toHaveLength(0)
+
+    const withResolved = (await (
+      await fetch(`${ctx.base}/api/v1/inbox?workspaceId=${ctx.ids.workspaceId}&includeResolved=1`, {
+        headers: auth(ctx.tokens.viewer)
+      })
+    ).json()) as { items: NodeEnvelope[] }
+    expect(withResolved.items.some((item) => item.id === handoff.id && item.status === 'closed')).toBe(true)
+  })
+
+  it('excludes closed, approved, dismissed, and done handoffs by default and supports includeResolved and reviewTier', async () => {
+    const viewerPrincipalId = ((await (
+      await fetch(`${ctx.base}/api/v1/workspaces/${ctx.ids.workspaceId}/members`, {
+        headers: auth(ctx.tokens.member)
+      })
+    ).json()) as { items: { principalId: string; displayName: string }[] }).items.find(
+      (member) => member.displayName === 'Viewer'
+    )!.principalId
+
+    const seed = async (key: string, title: string, status: string, meta: Record<string, unknown>) => {
+      await ctx.store.create({
+        workspaceId: ctx.ids.workspaceId,
+        projectId: ctx.ids.projectId,
+        type: 'handoff',
+        key,
+        title,
+        status,
+        createdBy: ctx.ids.memberId,
+        meta: { toPrincipalId: viewerPrincipalId, ...meta }
+      })
+    }
+
+    await seed('handoff/parity-active-human', 'Active direct', 'sent', {})
+    await seed('handoff/parity-active-auto', 'Agent Review: Auto', 'pending', { reviewTier: 'auto' })
+    await seed('handoff/parity-approved', 'Approved item', 'approved', {})
+    await seed('handoff/parity-dismissed', 'Dismissed item', 'dismissed', {})
+    await seed('handoff/parity-done', 'Done item', 'done', {})
+    await seed('handoff/parity-closed', 'Closed item', 'closed', {})
+
+    const defaultItems = ((await (
+      await fetch(`${ctx.base}/api/v1/inbox?workspaceId=${ctx.ids.workspaceId}`, {
+        headers: auth(ctx.tokens.viewer)
+      })
+    ).json()) as { items: NodeEnvelope[] }).items
+    expect(defaultItems.map((i) => i.title).sort()).toEqual(['Active direct', 'Agent Review: Auto'])
+
+    const humanItems = ((await (
+      await fetch(`${ctx.base}/api/v1/inbox?workspaceId=${ctx.ids.workspaceId}&reviewTier=human`, {
+        headers: auth(ctx.tokens.viewer)
+      })
+    ).json()) as { items: NodeEnvelope[] }).items
+    expect(humanItems.map((i) => i.title)).toEqual(['Active direct'])
+
+    const autoItems = ((await (
+      await fetch(`${ctx.base}/api/v1/inbox?workspaceId=${ctx.ids.workspaceId}&reviewTier=auto`, {
+        headers: auth(ctx.tokens.viewer)
+      })
+    ).json()) as { items: NodeEnvelope[] }).items
+    expect(autoItems.map((i) => i.title)).toEqual(['Agent Review: Auto'])
+
+    const resolvedItems = ((await (
+      await fetch(`${ctx.base}/api/v1/inbox?workspaceId=${ctx.ids.workspaceId}&includeResolved=1`, {
+        headers: auth(ctx.tokens.viewer)
+      })
+    ).json()) as { items: NodeEnvelope[] }).items
+    expect(resolvedItems.map((i) => i.title).sort()).toEqual([
+      'Active direct',
+      'Agent Review: Auto',
+      'Approved item',
+      'Closed item',
+      'Dismissed item',
+      'Done item'
+    ])
   })
 })
 

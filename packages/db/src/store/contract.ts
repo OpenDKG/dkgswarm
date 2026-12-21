@@ -90,6 +90,7 @@ export interface ListNodesQuery {
   allowedModuleIds?: string[]
   status?: string
   excludeStatus?: string
+  excludeStatuses?: string[]
   metaEquals?: Record<string, string | boolean>
   orderBy?: 'updated_desc' | 'created_asc' | 'created_desc'
   includeDeleted?: boolean

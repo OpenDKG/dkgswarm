@@ -515,6 +515,53 @@ function isValidUsername(u: string): boolean {
   return /^[a-z0-9][a-z0-9._-]{2,31}$/.test(u)
 }
 
+const RESOLVED_HANDOFF_STATUSES = ['approved', 'dismissed', 'done', 'closed'] as const
+const HUMAN_REVIEW_TAG_RE = /\[(HUMAN|BLOCKED_HUMAN)\]/i
+
+function isExplicitHumanReview(
+  title: string,
+  body: string,
+  summary: string,
+  meta: Record<string, unknown>,
+  humanReviewArg?: unknown
+): boolean {
+  if (humanReviewArg === true || meta.humanRequired === true) return true
+  return (
+    HUMAN_REVIEW_TAG_RE.test(title || '') ||
+    HUMAN_REVIEW_TAG_RE.test(body || '') ||
+    HUMAN_REVIEW_TAG_RE.test(summary || '')
+  )
+}
+
+function classifyHandoffReviewTier(node: {
+  title: string
+  body: string
+  meta: Record<string, unknown>
+}): 'human' | 'auto' {
+  const meta = node.meta ?? {}
+  if (
+    meta.reviewTier === 'human' ||
+    meta.humanRequired === true ||
+    (typeof meta.workflowId === 'string' && meta.workflowId.trim().length > 0)
+  ) {
+    return 'human'
+  }
+  if (meta.reviewTier === 'auto') return 'auto'
+  if (typeof meta.toPrincipalId === 'string' && meta.toPrincipalId.trim().length > 0) return 'human'
+  if (HUMAN_REVIEW_TAG_RE.test(node.title || '') || HUMAN_REVIEW_TAG_RE.test(node.body || '')) {
+    return 'human'
+  }
+  if (
+    typeof meta.relatedTaskId === 'string' &&
+    meta.relatedTaskId.trim().length > 0 &&
+    typeof meta.fromAgent === 'string' &&
+    meta.fromAgent.trim().length > 0
+  ) {
+    return 'auto'
+  }
+  return 'human'
+}
+
 function mapNode(row: NodeDbRow) {
   return {
     id: row.id,
@@ -1012,14 +1059,18 @@ async function handleMcp(request: Request, env: Env, principal: PrincipalRow): P
         },
         {
           name: 'submit_for_human_review',
-          description: 'Mark a task awaiting_review with your deliverable summary and post a Human-in-the-Loop handoff for 1-click approval',
+          description: 'Mark a task awaiting_review with your deliverable summary and post an Agent Review handoff (or Human Review handoff when humanReview is true or task/summary is flagged with [HUMAN]/[BLOCKED_HUMAN])',
           inputSchema: {
             type: 'object',
             required: ['taskId', 'summary'],
             properties: {
               taskId: { type: 'string' },
               summary: { type: 'string' },
-              artifacts: { type: 'string' }
+              artifacts: { type: 'string' },
+              humanReview: {
+                type: 'boolean',
+                description: 'Set true only when explicit human sign-off or intervention is required'
+              }
             }
           }
         },
@@ -1454,6 +1505,19 @@ async function handleMcp(request: Request, env: Env, principal: PrincipalRow): P
         .bind(taskId, scope.workspace.id)
         .first<NodeDbRow>()
       if (!existing) return rpcErr(-32004, 'Task not found.')
+      const existingMeta = safeJsonParse<Record<string, unknown>>(existing.meta_json, {})
+      const isHumanReview = isExplicitHumanReview(
+        existing.title,
+        existing.body,
+        summary,
+        existingMeta,
+        args.humanReview
+      )
+      const reviewTier: 'human' | 'auto' = isHumanReview ? 'human' : 'auto'
+      const handoffTitle = isHumanReview ? `Human Review: ${existing.title}` : `Agent Review: ${existing.title}`
+      const handoffMeta = isHumanReview
+        ? { relatedTaskId: taskId, fromAgent: principal.name, reviewTier: 'human', humanRequired: true }
+        : { relatedTaskId: taskId, fromAgent: principal.name, reviewTier: 'auto' }
       const now = new Date().toISOString()
       const reviewBlock = `\n\n---\n### 🤖 Agent Deliverable (${principal.name} · ${now.slice(0, 16)})\n${summary}${artifacts ? `\n\n**Artifacts / Links:**\n${artifacts}` : ''}`
       await env.DB.prepare(
@@ -1472,9 +1536,9 @@ async function handleMcp(request: Request, env: Env, principal: PrincipalRow): P
           existing.project_id,
           existing.module_id,
           `handoff/${slugify(existing.title)}-${handoffId.slice(-4)}`,
-          `Human Review: ${existing.title}`,
+          handoffTitle,
           `${summary}${artifacts ? `\n\n${artifacts}` : ''}`,
-          JSON.stringify({ relatedTaskId: taskId, fromAgent: principal.name }),
+          JSON.stringify(handoffMeta),
           principal.id,
           principal.id,
           now,
@@ -1487,9 +1551,11 @@ async function handleMcp(request: Request, env: Env, principal: PrincipalRow): P
         action: 'task.submitted_for_review',
         targetType: 'task',
         targetId: taskId,
-        summary: `${principal.name} submitted "${existing.title}" for Human-in-the-Loop review`
+        summary: isHumanReview
+          ? `${principal.name} submitted "${existing.title}" for Human-in-the-Loop review`
+          : `${principal.name} submitted "${existing.title}" for automated agent review`
       })
-      return textResult({ ok: true, taskId, status: 'awaiting_review', handoffId })
+      return textResult({ ok: true, taskId, status: 'awaiting_review', handoffId, reviewTier })
     }
 
     if (toolName === 'update_node') {
@@ -3473,13 +3539,24 @@ export default {
           : String(body.type || 'page')
       const title = String(body.title || body.summary || 'Untitled').trim()
       const bodyText = String(body.body || '')
-      const status = String(body.status || (type === 'task' ? 'backlog' : type === 'note' ? 'active' : 'draft'))
+      const status = String(
+        body.status || (type === 'task' ? 'backlog' : type === 'note' ? 'active' : type === 'handoff' ? 'sent' : 'draft')
+      )
       const now = new Date().toISOString()
       const id = uid(type)
       const key = String(body.key || `${type}/${slugify(title)}-${id.slice(-4)}`)
       const projectId = String(body.projectId || scope?.project?.id || wsId)
       const moduleId = typeof body.moduleId === 'string' ? body.moduleId : scope?.module?.id ?? null
-      const meta = (body.meta && typeof body.meta === 'object' ? body.meta : {}) as Record<string, unknown>
+      const meta: Record<string, unknown> = {
+        ...((body.meta && typeof body.meta === 'object' && !Array.isArray(body.meta) ? body.meta : {}) as Record<string, unknown>)
+      }
+      if (pathname.endsWith('/handoffs')) {
+        if (typeof body.toPrincipalId === 'string' && body.toPrincipalId.trim()) {
+          meta.toPrincipalId = body.toPrincipalId.trim()
+        }
+        if (Array.isArray(body.blockers)) meta.blockers = body.blockers
+        if (Array.isArray(body.nextSteps)) meta.nextSteps = body.nextSteps
+      }
 
       await env.DB.prepare(
         `INSERT INTO nodes (id, workspace_id, project_id, module_id, type, key, title, body, status, version, meta_json, created_by, updated_by, created_at, updated_at)
@@ -4545,29 +4622,76 @@ export default {
       })
     }
 
-    if (pathname === '/api/v1/inbox') {
+    if (pathname === '/api/v1/inbox' && request.method === 'GET') {
       const scope = await getDefaultScope(env, principal.id)
       const wsId = url.searchParams.get('workspaceId') || scope?.workspace.id || ''
       if (!wsId) return json({ items: [] })
-      const rows = await env.DB.prepare(
-        `SELECT * FROM nodes WHERE workspace_id = ? AND type = 'handoff' AND deleted_at IS NULL ORDER BY updated_at DESC LIMIT 50`
-      )
-        .bind(wsId)
+      if (!(await getMemberRole(env, wsId, principal.id))) {
+        return problem(403, 'forbidden', 'Workspace access denied.')
+      }
+      const includeResolvedParam = (url.searchParams.get('includeResolved') ?? '').toLowerCase()
+      const includeResolved = includeResolvedParam === '1' || includeResolvedParam === 'true'
+      const reviewTierParam = (url.searchParams.get('reviewTier') ?? 'all').toLowerCase()
+      const reviewTier: 'human' | 'auto' | 'all' =
+        reviewTierParam === 'human' || reviewTierParam === 'auto' ? reviewTierParam : 'all'
+      const rawLimit = Number(url.searchParams.get('limit') ?? 50)
+      const limit = Number.isFinite(rawLimit) ? Math.min(Math.max(1, Math.floor(rawLimit)), 200) : 50
+      const queryLimit = reviewTier === 'all' ? limit : 200
+      const sqlQuery = includeResolved
+        ? `SELECT * FROM nodes WHERE workspace_id = ? AND type = 'handoff' AND deleted_at IS NULL ORDER BY updated_at DESC LIMIT ?`
+        : `SELECT * FROM nodes WHERE workspace_id = ? AND type = 'handoff' AND deleted_at IS NULL AND status NOT IN ('approved', 'dismissed', 'done', 'closed') ORDER BY updated_at DESC LIMIT ?`
+      const rows = await env.DB.prepare(sqlQuery)
+        .bind(wsId, queryLimit)
         .all<NodeDbRow>()
-      return json({ items: rows.results.map(mapNode) })
+      const mapped = rows.results.map(mapNode)
+      const items =
+        reviewTier === 'all'
+          ? mapped
+          : mapped.filter((item) => classifyHandoffReviewTier(item) === reviewTier).slice(0, limit)
+      return json({ items })
     }
 
     // -------------------------------------------------------------------------
     // Handoff Ack / Close
     // -------------------------------------------------------------------------
-    if (segments[0] === 'api' && segments[1] === 'v1' && segments[2] === 'handoffs' && segments[3] && segments[4] && request.method === 'POST') {
+    if (
+      segments.length === 5 &&
+      segments[0] === 'api' &&
+      segments[1] === 'v1' &&
+      segments[2] === 'handoffs' &&
+      segments[3] &&
+      segments[4] &&
+      request.method === 'POST'
+    ) {
       const id = decodeURIComponent(segments[3])
       const action = segments[4]
-      const nextStatus = action === 'ack' ? 'in_progress' : 'done'
+      if (action !== 'ack' && action !== 'close') {
+        return problem(400, 'invalid_action', 'Action must be "ack" or "close".')
+      }
+      const existing = await env.DB.prepare(
+        `SELECT * FROM nodes WHERE id = ? AND type = 'handoff' AND deleted_at IS NULL LIMIT 1`
+      )
+        .bind(id)
+        .first<NodeDbRow>()
+      if (!existing) return problem(404, 'not_found', 'Handoff not found.')
+      if (!(await getMemberRole(env, existing.workspace_id, principal.id))) {
+        return problem(403, 'forbidden', 'Workspace access denied.')
+      }
+      const nextStatus = action === 'ack' ? 'acknowledged' : 'closed'
       const now = new Date().toISOString()
-      await env.DB.prepare(`UPDATE nodes SET status = ?, version = version + 1, updated_by = ?, updated_at = ? WHERE id = ?`)
-        .bind(nextStatus, principal.id, now, id)
+      await env.DB.prepare(
+        `UPDATE nodes SET status = ?, version = version + 1, updated_by = ?, updated_at = ? WHERE id = ? AND workspace_id = ? AND type = 'handoff'`
+      )
+        .bind(nextStatus, principal.id, now, id, existing.workspace_id)
         .run()
+      await appendLedger(env, {
+        workspaceId: existing.workspace_id,
+        actor: principal,
+        action: action === 'ack' ? 'handoff.acknowledged' : 'handoff.closed',
+        targetType: 'handoff',
+        targetId: id,
+        summary: `${principal.name} ${action === 'ack' ? 'acknowledged' : 'closed'} handoff "${existing.title}"`
+      })
       const updated = await env.DB.prepare(`SELECT * FROM nodes WHERE id = ? LIMIT 1`).bind(id).first<NodeDbRow>()
       return json(updated ? mapNode(updated) : { ok: true, id, status: nextStatus })
     }
