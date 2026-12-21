@@ -99,6 +99,35 @@ export type { ApiOptions } from './http.js'
 
 const PROTECTED_KNOWLEDGE_TYPES = new Set(['page', 'decision'])
 const PUBLISHED_STATUSES = new Set(['published', 'archived', 'approved'])
+const RESOLVED_HANDOFF_STATUSES = ['approved', 'dismissed', 'done', 'closed'] as const
+const HUMAN_REVIEW_TAG_RE = /\[(HUMAN|BLOCKED_HUMAN)\]/i
+
+function classifyHandoffReviewTier(
+  node: Pick<NodeEnvelope, 'title' | 'body' | 'meta'>
+): 'human' | 'auto' {
+  const meta = node.meta ?? {}
+  if (
+    meta.reviewTier === 'human' ||
+    meta.humanRequired === true ||
+    (typeof meta.workflowId === 'string' && meta.workflowId.trim().length > 0)
+  ) {
+    return 'human'
+  }
+  if (meta.reviewTier === 'auto') return 'auto'
+  if (typeof meta.toPrincipalId === 'string' && meta.toPrincipalId.trim().length > 0) return 'human'
+  if (HUMAN_REVIEW_TAG_RE.test(node.title || '') || HUMAN_REVIEW_TAG_RE.test(node.body || '')) {
+    return 'human'
+  }
+  if (
+    typeof meta.relatedTaskId === 'string' &&
+    meta.relatedTaskId.trim().length > 0 &&
+    typeof meta.fromAgent === 'string' &&
+    meta.fromAgent.trim().length > 0
+  ) {
+    return 'auto'
+  }
+  return 'human'
+}
 
 function isHiddenFinanceNodeForCaller(
   node: Pick<NodeEnvelope, 'meta'>,
@@ -2070,16 +2099,29 @@ export function createApiServer(options: ApiOptions): Server {
         if (!workspaceId) return sendProblem(response, 400, 'missing_workspace', 'workspaceId is required')
         const scope = await resolveReadableScope(workspaceId, url.searchParams.get('moduleId'))
         if (!scope.ok) return
-        const items = await store.list({
+        const includeResolvedParam = (url.searchParams.get('includeResolved') ?? '').toLowerCase()
+        const includeResolved = includeResolvedParam === '1' || includeResolvedParam === 'true'
+        const reviewTierParam = (url.searchParams.get('reviewTier') ?? 'all').toLowerCase()
+        const reviewTier: 'human' | 'auto' | 'all' =
+          reviewTierParam === 'human' || reviewTierParam === 'auto' ? reviewTierParam : 'all'
+        const limit = parseLimitQuery(url.searchParams.get('limit'), 100)
+        const offset = parseOffsetQuery(url.searchParams.get('offset'))
+        const rawItems = await store.list({
           workspaceId,
           type: 'handoff',
           moduleId: scope.moduleId,
           allowedModuleIds: scope.allowedModuleIds,
-          excludeStatus: 'closed',
+          excludeStatuses: includeResolved ? undefined : [...RESOLVED_HANDOFF_STATUSES],
           metaEquals: { toPrincipalId: principal.id },
-          limit: parseLimitQuery(url.searchParams.get('limit'), 100),
-          offset: parseOffsetQuery(url.searchParams.get('offset'))
+          limit: reviewTier === 'all' ? limit : Math.max(200, offset + limit),
+          offset: reviewTier === 'all' ? offset : 0
         })
+        const items =
+          reviewTier === 'all'
+            ? rawItems
+            : rawItems
+                .filter((item) => classifyHandoffReviewTier(item) === reviewTier)
+                .slice(offset, offset + limit)
         sendJson(response, 200, { items })
         return
       }

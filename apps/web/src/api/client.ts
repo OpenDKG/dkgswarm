@@ -672,8 +672,16 @@ export class ApiClient {
     })
   }
 
-  listInbox(workspaceId: string): Promise<{ items: NodeEnvelope[] }> {
-    return this.request(`/api/v1/inbox?workspaceId=${encodeURIComponent(workspaceId)}`)
+  listInbox(
+    workspaceId: string,
+    options?: { includeResolved?: boolean; reviewTier?: 'human' | 'auto' | 'all' }
+  ): Promise<{ items: NodeEnvelope[] }> {
+    const params = new URLSearchParams({ workspaceId })
+    if (options?.includeResolved) params.set('includeResolved', '1')
+    if (options?.reviewTier === 'human' || options?.reviewTier === 'auto') {
+      params.set('reviewTier', options.reviewTier)
+    }
+    return this.request(`/api/v1/inbox?${params.toString()}`)
   }
 
   createHandoff(input: {

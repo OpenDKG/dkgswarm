@@ -6,6 +6,7 @@
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run",
     "deploy": "wrangler deploy",
     "db:migrate": "wrangler d1 execute opendkg-workspace-db --remote --file=schema.sql"
   }

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import { and, asc, desc, eq, gt, inArray, isNull, ne, sql } from 'drizzle-orm'
+import { and, asc, desc, eq, gt, inArray, isNull, ne, notInArray, sql } from 'drizzle-orm'
 import { uuidv7 } from '@opendkg/core'
 import type { NodeEnvelope, NodeLink, NodeRevision } from '@opendkg/shared'
 import type { PgHandle } from '../client.js'
@@ -243,6 +243,9 @@ export function createPgStore(handle: PgHandle): NodeStore {
       else if (query.allowedModuleIds) conditions.push(inArray(nodes.moduleId, query.allowedModuleIds))
       if (query.status) conditions.push(eq(nodes.status, query.status))
       if (query.excludeStatus) conditions.push(ne(nodes.status, query.excludeStatus))
+      if (query.excludeStatuses && query.excludeStatuses.length > 0) {
+        conditions.push(notInArray(nodes.status, query.excludeStatuses))
+      }
       if (query.metaEquals) {
         for (const [key, value] of Object.entries(query.metaEquals)) {
           if (!META_KEY_RE.test(key)) throw new Error(`invalid meta filter key: ${key}`)
