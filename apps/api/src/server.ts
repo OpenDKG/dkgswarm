@@ -1839,7 +1839,17 @@ export function createApiServer(options: ApiOptions): Server {
             role: 'member',
             moduleId
           })
-          sendJson(response, 201, agent)
+          const token = generateToken()
+          await identity.createToken({
+            principalId: agent.id,
+            tokenHash: hashToken(token),
+            label: 'agent'
+          })
+          sendJson(response, 201, {
+            ...agent,
+            token,
+            agent
+          })
           return
         }
 
@@ -1913,6 +1923,7 @@ export function createApiServer(options: ApiOptions): Server {
           moduleId,
           key: `task/${randomUUID()}`,
           title: requiredString(body, 'title'),
+          body: optionalString(body, 'body'),
           status: 'backlog',
           createdBy: principal.id,
           meta: {

@@ -614,6 +614,9 @@ export const STARTER_TEMPLATES: readonly WorkflowTemplateDef[] = [
   {
     id: 'community-swarm-brief',
     badge: 'Community',
+    difficulty: 'easy',
+    recommendedAgents: 'Fast / Community Swarm Agents',
+    humanInTheLoop: true,
     title: 'Community Swarm Brief Dispatch',
     description: 'Turns verified public updates into a sanitized Social & Awareness Brief, pauses at a Human Curator Gate, then dispatches to community DKG Swarm agents.',
     nodes: [

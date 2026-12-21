@@ -573,7 +573,7 @@ describe('knowledge base', () => {
 })
 
 describe('agent hub', () => {
-  async function createTask(token: string) {
+  async function createTask(token: string, body?: string) {
     const response = await fetch(`${ctx.base}/api/v1/tasks`, {
       method: 'POST',
       headers: auth(token),
@@ -582,12 +582,19 @@ describe('agent hub', () => {
         projectId: ctx.ids.projectId,
         moduleId: ctx.ids.moduleId,
         title: 'Ship the memory engine',
+        ...(body !== undefined ? { body } : {}),
         acceptanceCriteria: ['tests pass']
       })
     })
     expect(response.status).toBe(201)
     return (await response.json()) as NodeEnvelope
   }
+
+  it('persists optional body when creating a task', async () => {
+    const taskBody = '## Details\n\nTask body markdown.'
+    const task = await createTask(ctx.tokens.member, taskBody)
+    expect(task.body).toBe(taskBody)
+  })
 
   it('registers an agent, issues its token and lets only the owner do it', async () => {
     const created = await fetch(`${ctx.base}/api/v1/agents`, {
@@ -596,8 +603,28 @@ describe('agent hub', () => {
       body: JSON.stringify({ workspaceId: ctx.ids.workspaceId, displayName: 'builder', capabilities: ['task.transition'] })
     })
     expect(created.status).toBe(201)
-    const agent = (await created.json()) as { id: string; ownerPrincipalId: string }
+    const agent = (await created.json()) as {
+      id: string
+      displayName: string
+      ownerPrincipalId: string
+      token: string
+      agent: { id: string; displayName: string; ownerPrincipalId: string }
+    }
     expect(agent.ownerPrincipalId).toBe(ctx.ids.memberId)
+    expect(agent.displayName).toBe('builder')
+    expect(agent.token).toBeTruthy()
+    expect(agent.agent.id).toBe(agent.id)
+    expect(agent.agent.displayName).toBe('builder')
+    expect(agent.agent.ownerPrincipalId).toBe(ctx.ids.memberId)
+
+    const initialSession = await fetch(`${ctx.base}/api/v1/session`, { headers: auth(agent.token) })
+    expect(initialSession.status).toBe(200)
+    const initialBody = (await initialSession.json()) as {
+      principal: { id: string; kind: string; ownerPrincipalId: string }
+    }
+    expect(initialBody.principal.kind).toBe('agent')
+    expect(initialBody.principal.id).toBe(agent.id)
+    expect(initialBody.principal.ownerPrincipalId).toBe(ctx.ids.memberId)
 
     const denied = await fetch(`${ctx.base}/api/v1/agents/${agent.id}/token`, {
       method: 'POST',
