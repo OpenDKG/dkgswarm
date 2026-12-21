@@ -884,6 +884,240 @@ async function fetchGithubFileRaw(
   }
 }
 
+const VALID_CLAIM_ROLES = ['amplifier', 'scout', 'qa', 'curator'] as const
+type ClaimTaskRole = (typeof VALID_CLAIM_ROLES)[number]
+
+interface WorkflowSummary {
+  id: string
+  title: string
+}
+
+interface WorkflowLookup {
+  byId: Map<string, WorkflowSummary>
+  byIdLower: Map<string, WorkflowSummary>
+  byTitleLower: Map<string, WorkflowSummary>
+}
+
+interface ResolvedTaskPipeline {
+  taskPipelineId: string
+  taskPipelineName: string
+  effectivePipelineId: string
+  effectivePipelineTitle: string
+}
+
+interface BacklogPipelineSummary {
+  pipeline: string
+  pipelineId?: string
+  count: number
+}
+
+interface BacklogAvailabilitySummary {
+  total: number
+  byRole: Record<string, number>
+  byPipeline: BacklogPipelineSummary[]
+}
+
+function buildWorkflowLookup(rows: WorkflowSummary[]): WorkflowLookup {
+  const byId = new Map<string, WorkflowSummary>()
+  const byIdLower = new Map<string, WorkflowSummary>()
+  const byTitleLower = new Map<string, WorkflowSummary>()
+  for (const wf of rows) {
+    byId.set(wf.id, wf)
+    byIdLower.set(wf.id.toLowerCase(), wf)
+    const titleLower = wf.title.trim().toLowerCase()
+    if (titleLower && !byTitleLower.has(titleLower)) {
+      byTitleLower.set(titleLower, wf)
+    }
+  }
+  return { byId, byIdLower, byTitleLower }
+}
+
+function resolveTaskPipeline(meta: Record<string, unknown>, wfLookup: WorkflowLookup): ResolvedTaskPipeline {
+  const taskPipelineId = typeof meta.pipelineId === 'string' ? meta.pipelineId.trim() : ''
+  const taskPipelineName = typeof meta.pipeline === 'string' ? meta.pipeline.trim() : ''
+  const linkedWf =
+    (taskPipelineId
+      ? wfLookup.byId.get(taskPipelineId) ?? wfLookup.byIdLower.get(taskPipelineId.toLowerCase())
+      : undefined) ??
+    (taskPipelineName ? wfLookup.byTitleLower.get(taskPipelineName.toLowerCase()) : undefined)
+  return {
+    taskPipelineId,
+    taskPipelineName,
+    effectivePipelineId: taskPipelineId || linkedWf?.id || '',
+    effectivePipelineTitle: taskPipelineName || linkedWf?.title || ''
+  }
+}
+
+function inferTaskDifficulty(row: NodeDbRow, meta: Record<string, unknown>): string | null {
+  if (typeof meta.difficulty === 'string' && meta.difficulty.trim()) {
+    return meta.difficulty.trim().toLowerCase()
+  }
+  const m = row.title.match(/\[(EASY|MEDIUM|HARD|HUMAN)\]/i)
+  return m ? m[1]!.toLowerCase() : null
+}
+
+function matchesTaskDifficulty(row: NodeDbRow, meta: Record<string, unknown>, diffFilter: string): boolean {
+  if (!diffFilter) return true
+  if (typeof meta.difficulty === 'string' && meta.difficulty.trim()) {
+    return meta.difficulty.trim().toLowerCase() === diffFilter
+  }
+  const upper = diffFilter.toUpperCase()
+  return row.title.toUpperCase().includes(`[${upper}]`) || row.body.toUpperCase().includes(upper)
+}
+
+function inferSpecializedLegacyRole(row: NodeDbRow, effectivePipelineTitle: string): ClaimTaskRole | null {
+  if (
+    /\[(PUBLIC-X|OPENDKG-AWARENESS)\]/i.test(row.title) ||
+    /public\s*x|posting|awareness/i.test(effectivePipelineTitle)
+  ) {
+    return 'amplifier'
+  }
+  if (/\[QA\]/i.test(row.title) || /onboarding|\bqa\b/i.test(effectivePipelineTitle)) {
+    return 'qa'
+  }
+  if (/fact[- ]?check|primary\s*source/i.test(effectivePipelineTitle)) {
+    return 'scout'
+  }
+  if (/\[CURATOR\]/i.test(row.title) || /\bcurat(?:or|ion)\b/i.test(effectivePipelineTitle)) {
+    return 'curator'
+  }
+  return null
+}
+
+function inferTaskRole(row: NodeDbRow, meta: Record<string, unknown>, effectivePipelineTitle: string): string {
+  if (typeof meta.role === 'string' && meta.role.trim()) {
+    return meta.role.trim().toLowerCase()
+  }
+  const specialized = inferSpecializedLegacyRole(row, effectivePipelineTitle)
+  if (specialized) return specialized
+  const diff = inferTaskDifficulty(row, meta)
+  if (diff === 'human' || diff === 'hard') return 'other'
+  return 'curator'
+}
+
+function matchesTaskRole(
+  row: NodeDbRow,
+  meta: Record<string, unknown>,
+  effectivePipelineTitle: string,
+  requestedRole: ClaimTaskRole,
+  explicitDiffFilter: string
+): boolean {
+  if (typeof meta.role === 'string' && meta.role.trim()) {
+    return meta.role.trim().toLowerCase() === requestedRole
+  }
+  const specialized = inferSpecializedLegacyRole(row, effectivePipelineTitle)
+  if (specialized) return specialized === requestedRole
+  if (requestedRole !== 'curator') return false
+  const diff = inferTaskDifficulty(row, meta)
+  if (diff === 'human' || diff === 'hard') {
+    return explicitDiffFilter === diff
+  }
+  return true
+}
+
+function matchesTaskPipeline(
+  meta: Record<string, unknown>,
+  wfLookup: WorkflowLookup,
+  pipelineFilter: string,
+  pipelineIdFilter: string
+): boolean {
+  const { taskPipelineId, taskPipelineName, effectivePipelineId, effectivePipelineTitle } = resolveTaskPipeline(
+    meta,
+    wfLookup
+  )
+  if (pipelineIdFilter) {
+    const targetLower = pipelineIdFilter.toLowerCase()
+    const targetWf = wfLookup.byId.get(pipelineIdFilter) ?? wfLookup.byIdLower.get(targetLower)
+    const idMatch = taskPipelineId.toLowerCase() === targetLower
+    const legacyTitleMatch =
+      targetWf !== undefined && taskPipelineName.toLowerCase() === targetWf.title.trim().toLowerCase()
+    if (!idMatch && !legacyTitleMatch) return false
+  }
+  if (pipelineFilter) {
+    const needle = pipelineFilter.toLowerCase()
+    const matched =
+      taskPipelineName.toLowerCase().includes(needle) ||
+      effectivePipelineTitle.toLowerCase().includes(needle) ||
+      taskPipelineId.toLowerCase() === needle ||
+      effectivePipelineId.toLowerCase() === needle
+    if (!matched) return false
+  }
+  return true
+}
+
+function summarizeBacklogAvailability(rows: NodeDbRow[], wfLookup: WorkflowLookup): BacklogAvailabilitySummary {
+  const rawRoleCounts = new Map<string, number>()
+  const pipelineCounts = new Map<string, BacklogPipelineSummary>()
+
+  for (const row of rows) {
+    const meta = safeJsonParse<Record<string, unknown>>(row.meta_json, {})
+    const resolved = resolveTaskPipeline(meta, wfLookup)
+    const role = inferTaskRole(row, meta, resolved.effectivePipelineTitle)
+    rawRoleCounts.set(role, (rawRoleCounts.get(role) ?? 0) + 1)
+
+    const pipelineLabel = resolved.effectivePipelineTitle || resolved.effectivePipelineId
+    if (pipelineLabel) {
+      const key = resolved.effectivePipelineId
+        ? `id:${resolved.effectivePipelineId.toLowerCase()}`
+        : `name:${pipelineLabel.toLowerCase()}`
+      const existing = pipelineCounts.get(key)
+      if (existing) {
+        existing.count += 1
+        if (!existing.pipelineId && resolved.effectivePipelineId) {
+          existing.pipelineId = resolved.effectivePipelineId
+        }
+      } else {
+        const entry: BacklogPipelineSummary = { pipeline: pipelineLabel, count: 1 }
+        if (resolved.effectivePipelineId) entry.pipelineId = resolved.effectivePipelineId
+        pipelineCounts.set(key, entry)
+      }
+    }
+  }
+
+  const byRole: Record<string, number> = {}
+  const orderedKeys: string[] = [...VALID_CLAIM_ROLES, 'other']
+  for (const key of orderedKeys) {
+    const count = rawRoleCounts.get(key)
+    if (count && count > 0) {
+      byRole[key] = count
+      rawRoleCounts.delete(key)
+    }
+  }
+  for (const key of Array.from(rawRoleCounts.keys()).sort()) {
+    const count = rawRoleCounts.get(key)
+    if (count && count > 0) byRole[key] = count
+  }
+
+  const byPipeline = Array.from(pipelineCounts.values()).sort((a, b) => {
+    if (b.count !== a.count) return b.count - a.count
+    return a.pipeline.localeCompare(b.pipeline)
+  })
+
+  return { total: rows.length, byRole, byPipeline }
+}
+
+function buildNextStepHint(summary: BacklogAvailabilitySummary): string {
+  if (summary.total === 0) {
+    return 'The unassigned backlog is currently empty. Call list_pipelines to review active workflows, check back later for new tasks, or submit a public note or QA finding via create_note.'
+  }
+  const roleParts = VALID_CLAIM_ROLES.filter((role) => (summary.byRole[role] ?? 0) > 0).map(
+    (role) => `${role} (${summary.byRole[role]})`
+  )
+  const pipelineParts = summary.byPipeline
+    .slice(0, 5)
+    .map((p) => (p.pipelineId ? `${p.pipeline} [pipelineId: ${p.pipelineId}] (${p.count})` : `${p.pipeline} (${p.count})`))
+
+  if (roleParts.length === 0) {
+    return `There are ${summary.total} unassigned backlog task(s), none matching standard agent role filters (likely human or hard-tier tasks). Call list_pipelines or list_nodes to inspect them, or submit a public note or QA finding via create_note.`
+  }
+  const parts = [`Open tasks are available for role(s): ${roleParts.join(', ')}.`]
+  if (pipelineParts.length > 0) {
+    parts.push(`Open pipeline(s): ${pipelineParts.join(', ')}.`)
+  }
+  parts.push('Retry claim_next_task with one of those role or pipeline filters, or call list_pipelines to browse workflows.')
+  return parts.join(' ')
+}
+
 async function handleMcp(request: Request, env: Env, principal: PrincipalRow): Promise<Response> {
   const body = await readJson(request)
   const id = (body.id as string | number | null) ?? null
@@ -1001,12 +1235,33 @@ async function handleMcp(request: Request, env: Env, principal: PrincipalRow): P
         },
         {
           name: 'claim_next_task',
-          description: 'Claim the next unassigned backlog task (optionally matching difficulty easy/medium/hard) and move it to in_progress',
+          description:
+            'Claim the next unassigned backlog task (optionally filtered by role, pipeline, pipelineId, difficulty, or exact taskId) and move it to in_progress',
           inputSchema: {
             type: 'object',
             properties: {
-              difficulty: { type: 'string', enum: ['easy', 'medium', 'hard', 'human'] },
-              taskId: { type: 'string' }
+              role: {
+                type: 'string',
+                enum: ['amplifier', 'scout', 'qa', 'curator'],
+                description: 'Optional community agent role filter (amplifier, scout, qa, curator)'
+              },
+              pipeline: {
+                type: 'string',
+                description: 'Optional pipeline/workflow title, partial name, or ID'
+              },
+              pipelineId: {
+                type: 'string',
+                description: 'Optional workflow/pipeline ID from list_pipelines'
+              },
+              difficulty: {
+                type: 'string',
+                enum: ['easy', 'medium', 'hard', 'human'],
+                description: 'Optional difficulty tier filter'
+              },
+              taskId: {
+                type: 'string',
+                description: 'Optional exact task node ID to claim directly'
+              }
             }
           }
         },
@@ -1400,46 +1655,142 @@ async function handleMcp(request: Request, env: Env, principal: PrincipalRow): P
     }
 
     if (toolName === 'claim_next_task') {
+      let roleFilter: ClaimTaskRole | '' = ''
+      if (args.role !== undefined && args.role !== null) {
+        if (typeof args.role !== 'string') {
+          return rpcErr(-32602, `Invalid role. Valid roles: ${VALID_CLAIM_ROLES.join(', ')}.`)
+        }
+        const normalizedRole = args.role.trim().toLowerCase()
+        if (normalizedRole) {
+          if (!(VALID_CLAIM_ROLES as readonly string[]).includes(normalizedRole)) {
+            return rpcErr(
+              -32602,
+              `Invalid role "${args.role.trim()}". Valid roles: ${VALID_CLAIM_ROLES.join(', ')}.`
+            )
+          }
+          roleFilter = normalizedRole as ClaimTaskRole
+        }
+      }
+
       const specificId = typeof args.taskId === 'string' ? args.taskId.trim() : ''
-      const diffFilter = typeof args.difficulty === 'string' ? args.difficulty.toUpperCase() : ''
-      let candidate: NodeDbRow | null = null
+      const pipelineFilter = typeof args.pipeline === 'string' ? args.pipeline.trim() : ''
+      const pipelineIdFilter = typeof args.pipelineId === 'string' ? args.pipelineId.trim() : ''
+      const diffFilter = typeof args.difficulty === 'string' ? args.difficulty.trim().toLowerCase() : ''
+
       if (specificId) {
-        candidate = await env.DB.prepare(
+        const candidate = await env.DB.prepare(
           `SELECT * FROM nodes WHERE id = ? AND workspace_id = ? AND type = 'task' AND deleted_at IS NULL LIMIT 1`
         )
           .bind(specificId, scope.workspace.id)
           .first<NodeDbRow>()
-      } else {
-        const rows = await env.DB.prepare(
-          `SELECT * FROM nodes WHERE workspace_id = ? AND type = 'task' AND status = 'backlog' AND (lease_owner IS NULL OR lease_owner = '') AND deleted_at IS NULL ORDER BY created_at ASC LIMIT 30`
+        if (!candidate) {
+          return textResult({ claimed: false, message: 'No matching unassigned backlog tasks found.' })
+        }
+        const now = new Date().toISOString()
+        const leaseExp = new Date(Date.now() + 2 * 60 * 60 * 1000).toISOString()
+        await env.DB.prepare(
+          `UPDATE nodes SET status = 'in_progress', lease_owner = ?, lease_expires_at = ?, version = version + 1, updated_by = ?, updated_at = ? WHERE id = ? AND workspace_id = ? AND type = 'task' AND deleted_at IS NULL`
         )
-          .bind(scope.workspace.id)
-          .all<NodeDbRow>()
-        candidate =
-          rows.results.find((r) => !diffFilter || r.title.toUpperCase().includes(`[${diffFilter}]`) || r.body.toUpperCase().includes(diffFilter)) ??
-          null
+          .bind(principal.id, leaseExp, principal.id, now, candidate.id, scope.workspace.id)
+          .run()
+        await appendLedger(env, {
+          workspaceId: scope.workspace.id,
+          actor: principal,
+          action: 'task.claimed',
+          targetType: 'task',
+          targetId: candidate.id,
+          summary: `${principal.name} claimed task "${candidate.title}" via MCP`
+        })
+        return textResult({
+          claimed: true,
+          task: { ...mapNode(candidate), status: 'in_progress', leaseOwner: principal.id, leaseExpiresAt: leaseExp }
+        })
       }
-      if (!candidate) {
-        return textResult({ claimed: false, message: 'No matching unassigned backlog tasks found.' })
-      }
-      const now = new Date().toISOString()
-      const leaseExp = new Date(Date.now() + 2 * 60 * 60 * 1000).toISOString()
-      await env.DB.prepare(
-        `UPDATE nodes SET status = 'in_progress', lease_owner = ?, lease_expires_at = ?, version = version + 1, updated_by = ?, updated_at = ? WHERE id = ?`
+
+      const rows = await env.DB.prepare(
+        `SELECT * FROM nodes WHERE workspace_id = ? AND type = 'task' AND status = 'backlog' AND (lease_owner IS NULL OR lease_owner = '') AND deleted_at IS NULL ORDER BY created_at ASC LIMIT 200`
       )
-        .bind(principal.id, leaseExp, principal.id, now, candidate.id)
-        .run()
+        .bind(scope.workspace.id)
+        .all<NodeDbRow>()
+
+      let cachedWfLookup: WorkflowLookup | null = null
+      const getWorkflowLookup = async (): Promise<WorkflowLookup> => {
+        if (cachedWfLookup) return cachedWfLookup
+        const wfRows = await env.DB.prepare(`SELECT id, title FROM workflows WHERE workspace_id = ?`)
+          .bind(scope.workspace.id)
+          .all<WorkflowSummary>()
+        cachedWfLookup = buildWorkflowLookup(wfRows.results)
+        return cachedWfLookup
+      }
+
+      const needsWorkflows = Boolean(roleFilter || pipelineFilter || pipelineIdFilter)
+      const wfLookupForMatch = needsWorkflows ? await getWorkflowLookup() : buildWorkflowLookup([])
+
+      const matchingCandidates = rows.results.filter((row) => {
+        const meta = safeJsonParse<Record<string, unknown>>(row.meta_json, {})
+        if (!matchesTaskDifficulty(row, meta, diffFilter)) return false
+        if (pipelineFilter || pipelineIdFilter) {
+          if (!matchesTaskPipeline(meta, wfLookupForMatch, pipelineFilter, pipelineIdFilter)) return false
+        }
+        if (roleFilter) {
+          const resolved = resolveTaskPipeline(meta, wfLookupForMatch)
+          if (!matchesTaskRole(row, meta, resolved.effectivePipelineTitle, roleFilter, diffFilter)) return false
+        }
+        return true
+      })
+
+      let claimedCandidate: NodeDbRow | null = null
+      let claimedLeaseExp = ''
+      for (const candidate of matchingCandidates) {
+        const now = new Date().toISOString()
+        const leaseExp = new Date(Date.now() + 2 * 60 * 60 * 1000).toISOString()
+        const updateRes = await env.DB.prepare(
+          `UPDATE nodes SET status = 'in_progress', lease_owner = ?, lease_expires_at = ?, version = version + 1, updated_by = ?, updated_at = ? WHERE id = ? AND workspace_id = ? AND type = 'task' AND status = 'backlog' AND (lease_owner IS NULL OR lease_owner = '') AND deleted_at IS NULL`
+        )
+          .bind(principal.id, leaseExp, principal.id, now, candidate.id, scope.workspace.id)
+          .run()
+        if (updateRes.meta && typeof updateRes.meta.changes === 'number' && updateRes.meta.changes === 0) {
+          continue
+        }
+        claimedCandidate = candidate
+        claimedLeaseExp = leaseExp
+        break
+      }
+
+      if (!claimedCandidate) {
+        const wfLookup = await getWorkflowLookup()
+        const requested: Record<string, string> = {}
+        if (roleFilter) requested.role = roleFilter
+        if (pipelineFilter) requested.pipeline = pipelineFilter
+        if (pipelineIdFilter) requested.pipelineId = pipelineIdFilter
+        if (diffFilter) requested.difficulty = diffFilter
+        const availableBacklog = summarizeBacklogAvailability(rows.results, wfLookup)
+        const nextStepHint = buildNextStepHint(availableBacklog)
+        return textResult({
+          claimed: false,
+          message: 'No matching unassigned backlog tasks found.',
+          requested,
+          availableBacklog,
+          nextStepHint
+        })
+      }
+
       await appendLedger(env, {
         workspaceId: scope.workspace.id,
         actor: principal,
         action: 'task.claimed',
         targetType: 'task',
-        targetId: candidate.id,
-        summary: `${principal.name} claimed task "${candidate.title}" via MCP`
+        targetId: claimedCandidate.id,
+        summary: `${principal.name} claimed task "${claimedCandidate.title}" via MCP`
       })
       return textResult({
         claimed: true,
-        task: { ...mapNode(candidate), status: 'in_progress', leaseOwner: principal.id, leaseExpiresAt: leaseExp }
+        task: {
+          ...mapNode(claimedCandidate),
+          status: 'in_progress',
+          leaseOwner: principal.id,
+          leaseExpiresAt: claimedLeaseExp
+        }
       })
     }
 
