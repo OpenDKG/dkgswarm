@@ -35,8 +35,10 @@ COPY LICENSE NOTICE THIRD_PARTY_NOTICES.md AUTHORS.md ./
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml tsconfig.base.json ./
 COPY apps/api/package.json ./apps/api/package.json
 COPY apps/api/src ./apps/api/src
+COPY apps/cf-worker/package.json ./apps/cf-worker/package.json
 COPY apps/cli/package.json ./apps/cli/package.json
 COPY apps/cli/src ./apps/cli/src
+COPY apps/swarm-worker/package.json ./apps/swarm-worker/package.json
 COPY apps/web/package.json ./apps/web/package.json
 COPY --from=builder /app/apps/web/dist ./apps/web/dist
 
@@ -57,6 +59,8 @@ COPY packages/mcp/package.json ./packages/mcp/package.json
 COPY packages/mcp/src ./packages/mcp/src
 COPY packages/shared/package.json ./packages/shared/package.json
 COPY packages/shared/src ./packages/shared/src
+COPY packages/swarm/package.json ./packages/swarm/package.json
+COPY packages/swarm/src ./packages/swarm/src
 
 RUN pnpm install --frozen-lockfile --prod --ignore-scripts \
   && npm install -g tsx@4.23.15 \
