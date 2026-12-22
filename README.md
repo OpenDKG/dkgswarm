@@ -29,7 +29,7 @@
 
 ## One-Shot Install
 
-Requires **Node.js >= 22.13**, **git**, and **pnpm** (auto-enabled via Corepack). Runs locally on **Windows, macOS, and Linux** with SQLite and zero paid cloud dependencies.
+Requires **Node.js >= 22.13**, **git**, and **pnpm 11.21.0** (auto-enabled via Corepack). Runs locally on **Windows, macOS, and Linux** with SQLite and zero paid cloud dependencies.
 
 **Linux / macOS:**
 
@@ -47,7 +47,9 @@ Each installer clones `OpenDKG/dkgswarm`, installs dependencies, builds the API 
 
 ---
 
-## What's New in v1.1.1
+## What's New in v1.1.2
+
+- **Unified DKG Swarm Repository & Community MCP Hub:** Combines the workspace app, `@opendkg/swarm` policy/mission guards, Streamable HTTP `/mcp` + OAuth 2.1 support, and the Cloudflare D1 Community MCP Hub (`apps/swarm-worker`) in one monorepo.
 
 - **Hardened Security & ThreatBridge Shield:**
   - Sliding-window brute-force rate limiting on `/api/v1/auth/login` and `/register` (`429 Too Many Requests` + `Retry-After`) and defense-in-depth HTTP headers (`X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, `Permissions-Policy`).
@@ -75,23 +77,24 @@ pnpm exec tsx apps/cli/src/main.ts setup --workspace "My team" --slug my-team --
 pnpm exec tsx apps/cli/src/main.ts serve
 ```
 
-1. `init` creates the SQLite database (`./opendkg.db` by default), the first workspace and an admin principal, then prints a JSON result. Copy the `token` value: it is the one-time bearer token and only its hash is stored.
+1. `setup` runs `init` (creating the SQLite database `./opendkg.db` by default, the first workspace, and an admin principal) and also seeds an initial project and module, then prints a JSON result. Copy the `token` value: it is the one-time bearer token and only its hash is stored. *(Use `init` instead if you want to create the workspace and admin principal only, without seeding a project and module.)*
 2. `serve` starts the API and the built Web UI on <http://127.0.0.1:3929>.
 3. Open that URL, paste the token into the **Access Token** field of the sign-in screen, and continue into the workspace.
 
-Pass `--database` (or `DATABASE_URL`) to `init` and `serve` to use another SQLite file or a `postgres://` URL. `init` refuses to run against an already-initialised database; use `pnpm exec tsx apps/cli/src/main.ts doctor` to inspect it instead.
+Pass `--database` (or `DATABASE_URL`) to `setup`/`init` and `serve` to use another SQLite file or a `postgres://` URL. `setup` and `init` refuse to run against an already-initialised database; use `pnpm exec tsx apps/cli/src/main.ts doctor` to inspect it instead.
 
 For UI development, run `pnpm dev:api` and `pnpm dev:web` in two terminals; Vite serves <http://127.0.0.1:5173> and proxies `/api`, `/healthz` and `/readyz` to the API on port 3929.
 
 ### Docker Compose
 
 ```bash
-POSTGRES_PASSWORD=change-me docker compose up -d postgres
+export POSTGRES_PASSWORD=change-me  # replace with a strong password, or put POSTGRES_PASSWORD=... in .env
+docker compose up -d postgres
 docker compose run --rm api tsx apps/cli/src/main.ts init
 docker compose up -d
 ```
 
-The `run` step prints the same one-time token; copy it before the container is removed. The stack then serves the API and Web UI on <http://127.0.0.1:3929>. Set `DKG_URL`/`DKG_API_KEY` in the environment only when you want shared DKG memory; local mode runs with SQLite/PostgreSQL alone. The optional `dkg-edge` service starts with `docker compose --profile dkg up -d`.
+The `run` step prints the same one-time token; copy it before the container is removed. Exporting `POSTGRES_PASSWORD` (or placing it in a `.env` file) ensures `postgres` and `api`'s `DATABASE_URL` use the same password across all three commands. The stack then serves the API and Web UI on <http://127.0.0.1:3929>. Set `DKG_URL`/`DKG_API_KEY` in the environment only when you want shared DKG memory; local mode runs with SQLite/PostgreSQL alone. The optional `dkg-edge` service starts on port `8900` with `docker compose --profile dkg up -d`; set `DKG_URL=http://dkg-edge:8900` (and `DKG_API_KEY` if configured) when you want `api` to talk to it.
 
 ### Self-Host 24/7 on Cloudflare Free Tier ($0 — Individual or Private Team)
 
@@ -99,14 +102,14 @@ Anyone — an **individual** or a **private team** — can deploy their own alwa
 
 ```bash
 # 1. Create your permanent D1 database and paste its database_id into apps/cf-worker/wrangler.jsonc
-npx wrangler d1 create dkg-swarm-workspace
+npx --yes wrangler@4.173.1 d1 create dkg-swarm-workspace
 
 # 2. Apply the additive schema and build the Web UI + Worker
 pnpm build:web && pnpm exec tsc -p apps/cf-worker/tsconfig.json
-cd apps/cf-worker && npx wrangler d1 execute dkg-swarm-workspace --remote --file=schema.sql --yes
+cd apps/cf-worker && npx --yes wrangler@4.173.1 d1 execute dkg-swarm-workspace --remote --file=schema.sql --yes
 
 # 3. Deploy to your own domain (or *.workers.dev)
-npx wrangler deploy
+npx --yes wrangler@4.173.1 deploy
 ```
 
 - **Private Team Lock (`ALLOW_PUBLIC_REGISTER = "false"`):** The first user to register becomes the Workspace **Owner**, after which public signup locks automatically — only Owners/Admins can add teammates or AI agents.
@@ -202,7 +205,7 @@ flowchart TB
 ## Target repository layout
 
 ```
-opendkg-workspace/
+dkgswarm/
   apps/
     api/          HTTP + WebSocket API, auth, policy evaluation
     web/          React UI: notebook, cards, wiki tree, board, whiteboard

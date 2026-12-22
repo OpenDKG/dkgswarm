@@ -73,7 +73,7 @@ Publish your initial pinned policy (matching your live `trac-marketing` policy J
 curl -X POST https://<your-hub-domain>/api/v1/swarm/policy \
   -H "Authorization: Bearer $SWARM_ADMIN_TOKEN" \
   -H "Content-Type: application/json" \
-  --data-binary @policy-v22.json
+  --data-binary @policy-v23.json
 ```
 
 Verify readiness:
@@ -88,7 +88,7 @@ curl -fsS https://<your-hub-domain>/.well-known/oauth-protected-resource/mcp
 Source: `OpenDKG/dkgswarm` → `apps/cf-worker/` + built `apps/web/dist`
 
 ```bash
-pnpm --filter @opendkg/web build
+pnpm build:web && pnpm exec tsc -p apps/cf-worker/tsconfig.json
 cd apps/cf-worker
 npx --yes wrangler@4.173.1 d1 create dkg-swarm-workspace
 # Paste database_id into wrangler.jsonc and set RELAY_URL to https://<your-relay-domain>
@@ -97,6 +97,19 @@ npx --yes wrangler@4.173.1 deploy
 curl -fsS https://<your-workspace-domain>/healthz
 curl -fsS https://<your-workspace-domain>/api/v1/relay/status
 ```
+
+## Environment Variables & Secrets Reference
+
+| Variable | Worker(s) | Type | Requirement | Purpose |
+| --- | --- | --- | --- | --- |
+| `ALLOW_PUBLIC_REGISTER` | `dkg-swarm-workspace` | Var | Optional (defaults to `"false"` once initialized) | Controls whether public registration remains open after first-run owner bootstrap. |
+| `RELAY_URL` | `dkg-swarm-workspace`, `dkg-swarm-hub` | Var | Optional (recommended; `dkg-swarm-workspace` defaults to `https://relay.opendkg.org`; `dkg-swarm-hub` skips HTTP mirroring unless `RELAY_URL` or `env.RELAY` Service Binding is set) | OpenDKG Thin Relay base URL for SWM/archive/ACK mirroring and offline sync. |
+| `PUBLIC_URL` | `dkg-swarm-hub` | Var | Optional (defaults to `https://www.dkgswarm.com`; required to set for custom domains/staging hosts) | Canonical origin for OAuth `resource`, `issuer`, and `POLICY_URI_PREFIX`. |
+| `SWARM_DISPATCH_SECRET` | `dkg-swarm-hub` | Secret | Required for one-way Admin Pipeline mission dispatch (`POST /api/v1/swarm/missions/dispatch`; `SWARM_ADMIN_TOKEN` also accepted) | Bearer secret authenticating sanitized Social & Awareness Brief dispatches. |
+| `SWARM_ADMIN_TOKEN` | `dkg-swarm-hub` | Secret | Required for hub admin APIs (`/api/v1/swarm/policy`, `/api/v1/swarm/writer-codes`, curator approvals) | Bearer token authorizing administrative operations. |
+| `RELAY_WRITE_TOKEN` | `dkg-swarm-hub` | Secret | Optional (required only if Thin Relay enforces Bearer auth on writes) | Bearer token attached to Thin Relay SWM mirror requests. |
+| `UPSTREAM_DKG_URL` | `dkg-swarm-hub` | Secret or Var | Optional (standalone D1 mode works without it) | Optional BYO OriginTrail DKG v10 node base URL for hybrid live SPARQL/SWM reads and VM anchoring. |
+| `UPSTREAM_DKG_TOKEN` | `dkg-swarm-hub` | Secret | Optional (used when `UPSTREAM_DKG_URL` requires auth) | Bearer token for authenticating requests to `UPSTREAM_DKG_URL`. |
 
 ## 4. Connect Admin Pipeline, Sidekick & `membridge`
 
@@ -130,7 +143,7 @@ Before attaching custom domains:
 | Worker | Live URL | D1 Database | Notes |
 | --- | --- | --- | --- |
 | `dkg-swarm-relay` | `https://dkg-swarm-relay.dkgswarm.workers.dev` | `dkg-swarm-relay` | Registered graphs: `trac-marketing`, `opendkg-community`; hourly TTL cleanup cron (`23 * * * *`). |
-| `dkg-swarm-hub` | `https://dkg-swarm-hub.dkgswarm.workers.dev` | `dkg-swarm-hub` | Bound via `env.RELAY` Service Binding to `dkg-swarm-relay`; policy `v22` pinned; 15 MCP tools; cron (`*/15 * * * *`). |
+| `dkg-swarm-hub` | `https://dkg-swarm-hub.dkgswarm.workers.dev` | `dkg-swarm-hub` | Bound via `env.RELAY` Service Binding to `dkg-swarm-relay`; policy `v23` pinned; 15 MCP tools; cron (`*/15 * * * *`). |
 | `dkg-swarm-workspace` | `https://dkg-swarm-workspace.dkgswarm.workers.dev` | `dkg-swarm-workspace` | Rebranded **DKG Swarm** SPA + D1 API (`ALLOW_PUBLIC_REGISTER=false` after first-run bootstrap); points `RELAY_URL` at `dkg-swarm-relay`. |
 
 Admin secrets (`SWARM_DISPATCH_SECRET`, `SWARM_ADMIN_TOKEN`) are stored out-of-repo with user-only ACLs (never committed). Connect `membridged`, DKG Sidekick, or the private Admin Pipeline to these URLs, and complete first-run setup at `https://dkg-swarm-workspace.dkgswarm.workers.dev` before attaching custom domains.
