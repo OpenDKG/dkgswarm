@@ -3,6 +3,23 @@ import { TASK_STATUSES, type TaskStatus } from '@opendkg/agents'
 import { ROLES, type Role } from '@opendkg/identity'
 import { LINK_RELATIONS, NODE_TYPES, type LinkRelation, type NodeType } from '@opendkg/shared'
 
+/** Task outcome metadata that may only be mutated through dedicated task outcome endpoints. */
+export const PROTECTED_TASK_OUTCOME_META_KEYS = [
+  'scopePacket',
+  'scopeHash',
+  'scopeVersion',
+  'clientId',
+  'submissions',
+  'reviews',
+  'blockedReason',
+  'latestSubmissionId',
+  'reworkCount',
+  'attemptCount',
+  'outcomeClosed',
+  'closedAt',
+  'closedFinalState'
+] as const
+
 /**
  * Typed HTTP boundary validation error mapped to RFC 9457 `400 invalid_request`.
  */

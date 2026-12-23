@@ -303,3 +303,5 @@ function createPgLedgerStore(handle: Extract<DbHandle, { dialect: 'postgres' }>)
 export function createLedgerStore(handle: DbHandle): LedgerStore {
   return handle.dialect === 'sqlite' ? createSqliteLedgerStore(handle) : createPgLedgerStore(handle)
 }
+
+export * from './outcomes.js'

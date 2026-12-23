@@ -60,6 +60,8 @@ const TABLES = [
   'memory_receipts',
   'peers',
   'outbox',
+  'outcome_events',
+  'outcome_signing_keys',
   'events',
   'node_links',
   'node_revisions',

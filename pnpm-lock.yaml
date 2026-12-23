@@ -186,7 +186,14 @@ importers:
         specifier: ^5.1.1
         version: 5.1.1(@types/node@26.6.6)(jsdom@31.0.1(@napi-rs/canvas@1.2.0))(vite@8.3.8(@types/node@26.6.6)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15))
 
-  packages/agents: {}
+  packages/agents:
+    dependencies:
+      '@opendkg/core':
+        specifier: workspace:*
+        version: link:../core
+      '@opendkg/shared':
+        specifier: workspace:*
+        version: link:../shared
 
   packages/core: {}
 

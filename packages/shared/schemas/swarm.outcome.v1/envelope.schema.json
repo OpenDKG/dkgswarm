@@ -1,0 +1,74 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://opendkg.org/schemas/swarm.outcome.v1/envelope.schema.json",
+  "title": "DKG Swarm Outcome v1 Envelope",
+  "description": "Common envelope metadata shared by every swarm.outcome.v1 event, optionally carrying an Ed25519 signature block.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "eventId", "taskId", "workspaceId", "occurredAt"],
+  "properties": {
+    "schema": { "const": "swarm.outcome.v1" },
+    "eventId": { "type": "string", "minLength": 1 },
+    "taskId": { "type": "string", "minLength": 1 },
+    "workspaceId": { "type": "string", "minLength": 1 },
+    "occurredAt": {
+      "type": "string",
+      "format": "date-time",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}([.][0-9]{1,9})?(Z|[+-][0-9]{2}:[0-9]{2})$"
+    },
+    "feeRegime": { "enum": ["swarm_v3", "ot_rfc27"] },
+    "payoutPct": { "enum": [0, 50, 100] },
+    "dispute": { "$ref": "#/$defs/dispute" },
+    "signature": { "$ref": "#/$defs/signature" }
+  },
+  "$defs": {
+    "sha256": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$"
+    },
+    "timestamp": {
+      "type": "string",
+      "format": "date-time",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}([.][0-9]{1,9})?(Z|[+-][0-9]{2}:[0-9]{2})$"
+    },
+    "dispute": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["status"],
+      "properties": {
+        "disputeId": { "type": "string", "minLength": 1 },
+        "status": {
+          "enum": [
+            "none",
+            "open",
+            "panel_review",
+            "resolved_client",
+            "resolved_worker",
+            "resolved_split"
+          ]
+        },
+        "openedAt": { "$ref": "#/$defs/timestamp" },
+        "resolvedAt": { "$ref": "#/$defs/timestamp" },
+        "appealReasonCode": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_]{1,63}$",
+          "maxLength": 64
+        },
+        "appealReasonHash": { "$ref": "#/$defs/sha256" },
+        "panelDecisionHash": { "$ref": "#/$defs/sha256" }
+      }
+    },
+    "signature": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["algorithm", "keyId", "payloadHash", "signature", "signedAt"],
+      "properties": {
+        "algorithm": { "const": "Ed25519" },
+        "keyId": { "type": "string", "minLength": 1 },
+        "payloadHash": { "$ref": "#/$defs/sha256" },
+        "signature": { "type": "string", "minLength": 1 },
+        "signedAt": { "$ref": "#/$defs/timestamp" }
+      }
+    }
+  }
+}

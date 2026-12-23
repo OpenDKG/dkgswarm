@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 export { createMemoryOutboxHandlers } from './routes/memory.js'
 export { isAllowedPublicMcpPath, isPublicForwardedRequest } from './routes/mcp-http.js'
+export {
+  initOutcomeStore,
+  type InitOutcomeStoreOptions
+} from './outcomes-bootstrap.js'
 export { findMonorepoRoot, resolveDatabaseUrl, resolveRuntimeBaseDir, resolveStoragePath } from './paths.js'
 export { buildTree, createApiServer, type ApiOptions } from './server.js'
 export {

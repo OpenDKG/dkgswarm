@@ -311,4 +311,49 @@ export class OpenDkgClient {
   }) {
     return this.request('POST', '/workflows/chief-dispatch', input)
   }
+
+  listOutcomes(
+    opts: {
+      workspaceId?: string
+      taskId?: string
+      event?: 'task.created' | 'work.submitted' | 'review.recorded' | 'task.closed'
+      afterEventId?: string
+      cursor?: string
+      limit?: number
+    } = {}
+  ): Promise<{
+    schema: string
+    items: Array<Record<string, unknown>>
+    nextCursor: string | null
+    publicKey: {
+      keyId: string
+      algorithm: string
+      publicKeyPem: string
+      publicKeyBase64: string
+      createdAt: string
+    }
+  }> {
+    const params = new URLSearchParams()
+    if (opts.workspaceId !== undefined) params.set('workspaceId', opts.workspaceId)
+    if (opts.taskId !== undefined) params.set('taskId', opts.taskId)
+    if (opts.event !== undefined) params.set('event', opts.event)
+    if (opts.afterEventId !== undefined) params.set('afterEventId', opts.afterEventId)
+    if (opts.cursor !== undefined) params.set('cursor', opts.cursor)
+    if (opts.limit !== undefined) params.set('limit', String(opts.limit))
+    const query = params.toString()
+    return this.request('GET', query ? `/outcomes?${query}` : '/outcomes')
+  }
+
+  getOutcomesPublicKey(): Promise<{
+    schema: string
+    keyId: string
+    algorithm: string
+    publicKeyPem: string
+    publicKeyBase64: string
+    createdAt: string
+    active: Record<string, unknown>
+    keys: Array<Record<string, unknown>>
+  }> {
+    return this.request('GET', '/outcomes/public-key')
+  }
 }

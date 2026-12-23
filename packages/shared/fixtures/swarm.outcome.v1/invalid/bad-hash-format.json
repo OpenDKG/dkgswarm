@@ -1,0 +1,17 @@
+{
+  "schema": "swarm.outcome.v1",
+  "eventId": "evt_task_created_0001",
+  "taskId": "task_0001",
+  "workspaceId": "ws_0001",
+  "occurredAt": "2026-01-15T10:00:00.000Z",
+  "event": "task.created",
+  "feeRegime": "swarm_v3",
+  "payoutPct": 100,
+  "clientId": "principal_client_0001",
+  "scopeVersion": 1,
+  "scopeHash": "sha256:not-a-real-hash",
+  "checkCount": 4,
+  "complexityBand": "m",
+  "deadline": "2026-01-20T10:00:00.000Z",
+  "reworkAllowance": 1
+}

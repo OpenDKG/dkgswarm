@@ -560,5 +560,32 @@ export function createMcpServer(client: OpenDkgClient, version = '0.0.0'): McpSe
     (args) => guard(() => client.chiefDispatch(args))
   )
 
+  server.registerTool(
+    'outcomes_list',
+    {
+      description:
+        'Read signed swarm.outcome.v1 outcome events (task.created, work.submitted, review.recorded, task.closed), filterable by workspaceId, taskId, event, cursor/afterEventId, and limit.',
+      inputSchema: {
+        workspaceId: z.string().optional(),
+        taskId: z.string().optional(),
+        event: z.enum(['task.created', 'work.submitted', 'review.recorded', 'task.closed']).optional(),
+        afterEventId: z.string().optional(),
+        cursor: z.string().optional(),
+        limit: z.number().int().min(1).max(200).optional()
+      }
+    },
+    (args) => guard(() => client.listOutcomes(args))
+  )
+
+  server.registerTool(
+    'outcomes_public_key',
+    {
+      description:
+        'Fetch the active Ed25519 public signing key and keyId (plus historical rotation keys) used to verify swarm.outcome.v1 outcome event signatures.',
+      inputSchema: {}
+    },
+    () => guard(() => client.getOutcomesPublicKey())
+  )
+
   return server
 }

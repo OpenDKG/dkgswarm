@@ -9,6 +9,10 @@
   "exports": {
     ".": "./src/index.ts"
   },
+  "dependencies": {
+    "@opendkg/core": "workspace:*",
+    "@opendkg/shared": "workspace:*"
+  },
   "scripts": {
     "build": "tsc --noEmit",
     "lint": "tsc --noEmit",

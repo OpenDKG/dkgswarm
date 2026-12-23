@@ -10,6 +10,7 @@ import {
   createEventBus,
   createMemoryOutboxHandlers,
   createObjectStorageFromEnv,
+  initOutcomeStore,
   isPublicForwardedRequest,
   startOutboxWorker
 } from '@opendkg/api'
@@ -182,6 +183,10 @@ export async function serve(options: ServeOptions = {}): Promise<ServeHandle> {
   const relayDataDir = databaseUrl.startsWith('postgres')
     ? process.cwd()
     : dirname(resolve(databaseUrl.replace(/^file:/, '')))
+  const outcomes = await initOutcomeStore({
+    handle,
+    dataDir: databaseUrl === ':memory:' ? null : relayDataDir
+  })
   const adapter =
     options.dkgAdapter ??
     (dkgUrl
@@ -228,6 +233,7 @@ export async function serve(options: ServeOptions = {}): Promise<ServeHandle> {
     tasks,
     github,
     ledger,
+    outcomes,
     notes,
     memory,
     memoryStore,

@@ -1,0 +1,34 @@
+{
+  "schema": "swarm.outcome.v1",
+  "eventId": "evt_review_rework_0001",
+  "taskId": "task_0001",
+  "workspaceId": "ws_0001",
+  "occurredAt": "2026-01-15T10:00:00.000Z",
+  "event": "review.recorded",
+  "feeRegime": "swarm_v3",
+  "payoutPct": 0,
+  "submissionId": "sub_0001",
+  "scopeVersion": 1,
+  "scopeHash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "deliverableHash": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "reviewerId": "principal_reviewer_0001",
+  "reviewerKind": "mixed",
+  "confidence": 0.8,
+  "reportHash": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "verdict": "rework",
+  "scopeGate": "pass",
+  "checks": [
+    {
+      "id": "check_1",
+      "status": "pass",
+      "reasonCode": "ok"
+    },
+    {
+      "id": "check_2",
+      "status": "fail",
+      "reasonCode": "missing_evidence",
+      "reasonHash": "sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+    }
+  ],
+  "qualityGrade": 2.5
+}

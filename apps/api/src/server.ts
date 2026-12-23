@@ -1,14 +1,22 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { randomUUID, timingSafeEqual } from 'node:crypto'
 import { createServer, type IncomingMessage, type Server } from 'node:http'
-import type { NodeEnvelope } from '@opendkg/shared'
-import { canonicalJson, fractionalMidpoint, numberToPinKey, sha256Hex } from '@opendkg/core'
+import { SWARM_OUTCOME_SCHEMA_VERSION, type NodeEnvelope, type ScopePacket } from '@opendkg/shared'
+import {
+  canonicalJson,
+  canonicalOutcomeJson,
+  fractionalMidpoint,
+  numberToPinKey,
+  prefixedId,
+  sha256Hex
+} from '@opendkg/core'
 import {
   DuplicateLinkError,
   DuplicateMembershipError,
   DuplicateNodeKeyError,
   NodeDeletedError,
   NodeNotFoundError,
+  OutcomeEventIdConflictError,
   ProposalClosedError,
   ProposalNotFoundError,
   StaleProposalError,
@@ -71,6 +79,7 @@ import {
 } from './routes/mcp-http.js'
 import { createRelayController, handleRelayRoutes } from './routes/relay.js'
 import { handleNotebookRoutes } from './routes/notebooks.js'
+import { handleOutcomeRoutes } from './routes/outcomes.js'
 import { handleTaskDelegationRoutes } from './routes/tasks-delegation.js'
 import { handleWhiteboardRoutes } from './routes/whiteboards.js'
 import { getOrCreateWhiteboardHub } from './whiteboard-hub.js'
@@ -81,9 +90,11 @@ import {
   canClose,
   guardTransition,
   validateHandoff,
+  validateScopePacket,
   type TaskStatus
 } from '@opendkg/agents'
 import {
+  PROTECTED_TASK_OUTCOME_META_KEYS,
   ValidationError,
   parseLimitQuery,
   parseOffsetQuery,
@@ -99,6 +110,7 @@ export type { ApiOptions } from './http.js'
 
 const PROTECTED_KNOWLEDGE_TYPES = new Set(['page', 'decision'])
 const PUBLISHED_STATUSES = new Set(['published', 'archived', 'approved'])
+const SCOPED_LIFECYCLE_ONLY_STATUSES = new Set(['awaiting_review', 'done', 'blocked'])
 
 function isHiddenFinanceNodeForCaller(
   node: Pick<NodeEnvelope, 'meta'>,
@@ -1137,6 +1149,15 @@ export function createApiServer(options: ApiOptions): Server {
         if (await denied('write', input.workspaceId, input.moduleId)) return
         if (!(await verifyHierarchy(input.workspaceId, input.projectId, input.moduleId))) return
 
+        if (input.type === 'task') {
+          return sendProblem(
+            response,
+            409,
+            'use_task_lifecycle_endpoints',
+            'Tasks must be created via POST /api/v1/tasks'
+          )
+        }
+
         if (
           principal.kind !== 'human' &&
           PROTECTED_KNOWLEDGE_TYPES.has(input.type) &&
@@ -1154,6 +1175,14 @@ export function createApiServer(options: ApiOptions): Server {
         let statusCode = 201
         if (input.meta.sourceType === 'dkg-mini') {
           const existing = await store.getByKey(input.workspaceId, input.type, input.key)
+          if (existing && existing.type === 'task') {
+            return sendProblem(
+              response,
+              409,
+              'use_task_lifecycle_endpoints',
+              'Tasks must be managed via /api/v1/tasks'
+            )
+          }
           if (existing && !existing.deletedAt) {
             node = await store.update({
               id: existing.id,
@@ -1275,6 +1304,38 @@ export function createApiServer(options: ApiOptions): Server {
 
           const body = asRecord(await readJsonBody(request))
           const patchInput = validatePatchNodeBody(body)
+          if (node.type === 'task') {
+            if (patchInput.meta !== undefined) {
+              for (const key of PROTECTED_TASK_OUTCOME_META_KEYS) {
+                const hadKey = Object.prototype.hasOwnProperty.call(node.meta, key)
+                const hasKey = Object.prototype.hasOwnProperty.call(patchInput.meta, key)
+                if (
+                  hadKey !== hasKey ||
+                  (hadKey &&
+                    canonicalOutcomeJson(node.meta[key]) !== canonicalOutcomeJson(patchInput.meta[key]))
+                ) {
+                  return sendProblem(
+                    response,
+                    403,
+                    'protected_task_meta',
+                    'Protected task outcome metadata cannot be modified via generic node PATCH; use task outcome endpoints'
+                  )
+                }
+              }
+            }
+            if (
+              node.meta.scopePacket !== undefined &&
+              patchInput.status !== undefined &&
+              patchInput.status !== node.status
+            ) {
+              return sendProblem(
+                response,
+                409,
+                'use_task_lifecycle_endpoints',
+                'Scoped task status changes must use /api/v1/tasks/:id/{claim,submit,review,close}'
+              )
+            }
+          }
           if (patchInput.hasModuleId) {
             if (!(await verifyHierarchy(node.workspaceId, node.projectId, patchInput.moduleId ?? null))) return
             if (patchInput.moduleId !== node.moduleId && (await denied('write', node.workspaceId, patchInput.moduleId ?? null))) {
@@ -1893,6 +1954,7 @@ export function createApiServer(options: ApiOptions): Server {
         }
       }
 
+      if (await handleOutcomeRoutes(routeCtx)) return
       if (await handleTaskDelegationRoutes(routeCtx)) return
 
       if (isV1 && segments[2] === 'tasks' && segments.length === 3 && request.method === 'POST') {
@@ -1906,8 +1968,60 @@ export function createApiServer(options: ApiOptions): Server {
         if (await denied('write', workspaceId, moduleId)) return
         if (!(await verifyHierarchy(workspaceId, projectId, moduleId))) return
 
-        const task = await store.create({
-          type: 'task',
+        let scopePacket: ScopePacket | undefined
+        let clientId: string | undefined
+        if (body.scopePacket !== undefined) {
+          const result = validateScopePacket(body.scopePacket)
+          if (!result.ok) {
+            return sendProblem(
+              response,
+              400,
+              result.code,
+              'Invalid scope packet',
+              result.errors.join('; ')
+            )
+          }
+          scopePacket = result.value
+          clientId = principal.id
+          const requestedClientId = optionalString(body, 'clientId')
+          if (requestedClientId !== undefined && requestedClientId !== principal.id) {
+            const isWorkspaceAdmin = await authorize(identity, principal.id, 'admin', {
+              workspaceId
+            })
+            if (!isWorkspaceAdmin) {
+              return sendProblem(
+                response,
+                403,
+                'forbidden',
+                'Only a workspace admin can specify a clientId other than the authenticated principal'
+              )
+            }
+            const targetClient = await identity.getPrincipal(requestedClientId)
+            if (!targetClient || targetClient.status !== 'active') {
+              return sendProblem(
+                response,
+                400,
+                'invalid_client_id',
+                'Specified clientId principal does not exist or is not active'
+              )
+            }
+            const isMember = await authorize(identity, requestedClientId, 'read', {
+              workspaceId
+            })
+            if (!isMember) {
+              return sendProblem(
+                response,
+                403,
+                'invalid_client_id',
+                'Specified clientId is not a member of this workspace'
+              )
+            }
+            clientId = requestedClientId
+          }
+        }
+
+        const taskInput = {
+          type: 'task' as const,
           workspaceId,
           projectId,
           moduleId,
@@ -1916,11 +2030,65 @@ export function createApiServer(options: ApiOptions): Server {
           status: 'backlog',
           createdBy: principal.id,
           meta: {
-            acceptanceCriteria: Array.isArray(body.acceptanceCriteria) ? body.acceptanceCriteria : [],
+            acceptanceCriteria: Array.isArray(body.acceptanceCriteria)
+              ? body.acceptanceCriteria
+              : [],
             assignee: optionalString(body, 'assignee') ?? null,
-            artifacts: []
+            artifacts: [],
+            ...(scopePacket !== undefined
+              ? {
+                  scopePacket,
+                  clientId: clientId!,
+                  submissions: [],
+                  reviews: [],
+                  reworkCount: 0,
+                  attemptCount: 0
+                }
+              : {})
           }
-        })
+        }
+
+        let task: NodeEnvelope
+        if (scopePacket !== undefined && options.outcomes) {
+          const eventId =
+            optionalString(body, 'eventId') ??
+            optionalString(body, 'idempotencyKey') ??
+            prefixedId('evt')
+          try {
+            const created = await options.outcomes.createTaskWithOutcome({
+              task: taskInput,
+              buildOutcomeEvent: (createdTask) => ({
+                schema: SWARM_OUTCOME_SCHEMA_VERSION,
+                event: 'task.created',
+                eventId,
+                taskId: createdTask.id,
+                workspaceId,
+                occurredAt: createdTask.createdAt,
+                ...(scopePacket.feeRegime !== undefined
+                  ? { feeRegime: scopePacket.feeRegime }
+                  : {}),
+                clientId: clientId!,
+                scopeVersion: scopePacket.scopeVersion,
+                scopeHash: scopePacket.scopeHash,
+                checkCount: scopePacket.checks.length,
+                ...(scopePacket.complexityBand !== undefined
+                  ? { complexityBand: scopePacket.complexityBand }
+                  : {}),
+                deadline: scopePacket.deadline ?? null,
+                reworkAllowance: scopePacket.reworkAllowance
+              })
+            })
+            task = created.task
+          } catch (error) {
+            if (error instanceof OutcomeEventIdConflictError) {
+              return sendProblem(response, 409, 'event_id_conflict', error.message)
+            }
+            throw error
+          }
+        } else {
+          task = await store.create(taskInput)
+        }
+
         await publishLatest(options.bus, store, workspaceId)
         sendJson(response, 201, task)
         return
@@ -1955,7 +2123,19 @@ export function createApiServer(options: ApiOptions): Server {
         if (!task || task.type !== 'task') return sendProblem(response, 404, 'not_found', 'Task not found')
         if (await denied('write', task.workspaceId, task.moduleId)) return
 
-        const claimed = await tasks.claimLease({ taskId: task.id, principalId: principal.id })
+        const body = asRecord(await readJsonBody(request))
+        const leaseMs =
+          body.leaseMs === undefined
+            ? undefined
+            : validatePositiveInt(body.leaseMs, 'leaseMs', {
+                min: 1000,
+                max: 30 * 24 * 60 * 60 * 1000
+              })
+        const claimed = await tasks.claimLease({
+          taskId: task.id,
+          principalId: principal.id,
+          ...(leaseMs !== undefined ? { leaseMs } : {})
+        })
         if (!claimed) return sendProblem(response, 409, 'lease_held', 'Another principal holds the lease')
 
         const updated =
@@ -1991,6 +2171,17 @@ export function createApiServer(options: ApiOptions): Server {
 
         const body = asRecord(await readJsonBody(request))
         const { to, reason } = validateTaskTransitionBody(body)
+        if (
+          task.meta.scopePacket !== undefined &&
+          (SCOPED_LIFECYCLE_ONLY_STATUSES.has(task.status) || SCOPED_LIFECYCLE_ONLY_STATUSES.has(to))
+        ) {
+          return sendProblem(
+            response,
+            409,
+            'use_task_lifecycle_endpoints',
+            'Scoped task transitions involving awaiting_review, done, or blocked must use /api/v1/tasks/:id/{submit,review,close}'
+          )
+        }
 
         const hasArtifacts = (await store.links(task.id)).outgoing.length > 0
         const refusal = guardTransition({
@@ -2378,6 +2569,10 @@ export function createApiServer(options: ApiOptions): Server {
       }
       if (error instanceof VersionConflictError) {
         sendProblem(response, 409, 'version_conflict', 'Node changed', error.message)
+        return
+      }
+      if (error instanceof OutcomeEventIdConflictError) {
+        sendProblem(response, 409, 'event_id_conflict', 'Outcome eventId conflict', error.message)
         return
       }
       if (error instanceof DuplicateNodeKeyError) {

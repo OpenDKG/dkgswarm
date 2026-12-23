@@ -30,6 +30,7 @@ import {
   loadOrCreateFederationIdentity
 } from '@opendkg/dkg-memory'
 import { createMemoryOutboxHandlers } from './routes/memory.js'
+import { initOutcomeStore } from './outcomes-bootstrap.js'
 import { resolveDatabaseUrl } from './paths.js'
 import { createApiServer } from './server.js'
 import { createObjectStorageFromEnv } from './storage.js'
@@ -55,6 +56,10 @@ const proposals = createProposalStore(handle)
 const tasks = createTaskStore(handle)
 const github = createGithubStore(handle)
 const ledger = createLedgerStore(handle)
+const outcomes = await initOutcomeStore({
+  handle,
+  dataDir: databaseUrl === ':memory:' ? null : relayDataDir
+})
 const notes = createNoteStore(handle)
 const memoryStore = createMemoryStore(handle)
 const federation = createFederationStore(handle)
@@ -107,6 +112,7 @@ const server = createApiServer({
   tasks,
   github,
   ledger,
+  outcomes,
   notes,
   memory,
   memoryStore,

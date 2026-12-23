@@ -159,7 +159,7 @@ describe('Streamable HTTP /mcp & OAuth 2.1 PKCE + DCR', () => {
     const toolsRes = await callMcp(agentToken, { jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} })
     expect(toolsRes.status).toBe(200)
     const tools = (toolsRes.body.result as { tools: Array<{ name: string }> }).tools
-    expect(tools.length).toBe(30)
+    expect(tools.length).toBe(32)
 
     const ctxRes = await callMcp(agentToken, {
       jsonrpc: '2.0',

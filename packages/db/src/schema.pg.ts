@@ -976,3 +976,51 @@ export const documentExtractions = pgTable(
     index('document_extractions_ws').on(table.workspaceId, table.status)
   ]
 )
+
+/** Transactional signed Swarm outcome feed (0018). */
+
+export const outcomeSigningKeys = pgTable(
+  'outcome_signing_keys',
+  {
+    keyId: text('key_id').primaryKey(),
+    workspaceId: text('workspace_id').references(() => workspaces.id),
+    algorithm: text('algorithm').notNull().default('Ed25519'),
+    publicKeyPem: text('public_key_pem').notNull(),
+    publicKeyBase64: text('public_key_base64').notNull(),
+    status: text('status', { enum: ['active', 'rotated', 'revoked'] })
+      .notNull()
+      .default('active'),
+    createdAt: at('created_at').notNull(),
+    rotatedAt: at('rotated_at')
+  },
+  (table) => [index('outcome_signing_keys_status').on(table.status, table.createdAt)]
+)
+
+export const outcomeEvents = pgTable(
+  'outcome_events',
+  {
+    id: text('id').primaryKey(),
+    seq: integer('seq').notNull(),
+    workspaceId: text('workspace_id')
+      .notNull()
+      .references(() => workspaces.id),
+    taskId: text('task_id').notNull(),
+    eventType: text('event_type').notNull(),
+    schemaVersion: text('schema_version').notNull().default('swarm.outcome.v1'),
+    ledgerEventId: text('ledger_event_id')
+      .notNull()
+      .references(() => events.id),
+    ledgerEventHash: text('ledger_event_hash').notNull(),
+    keyId: text('key_id').notNull(),
+    payloadHash: text('payload_hash').notNull(),
+    signature: text('signature').notNull(),
+    signedAt: at('signed_at').notNull(),
+    payloadJson: jsonb('payload_json').$type<Record<string, unknown>>().notNull(),
+    occurredAt: at('occurred_at').notNull()
+  },
+  (table) => [
+    uniqueIndex('outcome_events_ws_seq').on(table.workspaceId, table.seq),
+    index('outcome_events_ws_task_seq').on(table.workspaceId, table.taskId, table.seq),
+    index('outcome_events_ws_type_seq').on(table.workspaceId, table.eventType, table.seq)
+  ]
+)
