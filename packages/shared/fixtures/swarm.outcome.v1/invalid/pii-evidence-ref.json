@@ -1,0 +1,25 @@
+{
+  "schema": "swarm.outcome.v1",
+  "event": "work.submitted",
+  "eventId": "evt_0193f1a2b3c470008000000000000091",
+  "taskId": "task_0193f1a2b3c470008000000000000001",
+  "workspaceId": "ws_0193f1a2b3c470008000000000000001",
+  "occurredAt": "2026-12-23T11:00:00Z",
+  "submissionId": "sub_0193f1a2b3c470008000000000000001",
+  "scopeVersion": 1,
+  "scopeHash": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+  "workerPrincipalId": "prn_worker_1",
+  "attemptNumber": 1,
+  "deliverableHash": "sha256:2222222222222222222222222222222222222222222222222222222222222222",
+  "artifactManifest": [
+    {
+      "sha256": "sha256:3333333333333333333333333333333333333333333333333333333333333333",
+      "name": "report.md",
+      "mimeType": "text/markdown"
+    }
+  ],
+  "evidenceRefs": [
+    "alice@example.com",
+    "https://internal.example.com/secret-doc?token=xyz"
+  ]
+}

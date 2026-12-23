@@ -1,0 +1,120 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://opendkg.org/schemas/swarm.outcome.v1/work.submitted.schema.json",
+  "title": "DKG Swarm Outcome v1 — work.submitted",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "event",
+    "eventId",
+    "taskId",
+    "workspaceId",
+    "occurredAt",
+    "submissionId",
+    "scopeVersion",
+    "scopeHash",
+    "workerPrincipalId",
+    "attemptNumber",
+    "deliverableHash",
+    "artifactManifest"
+  ],
+  "properties": {
+    "schema": { "const": "swarm.outcome.v1" },
+    "event": { "const": "work.submitted" },
+    "eventId": { "type": "string", "minLength": 1 },
+    "taskId": { "type": "string", "minLength": 1 },
+    "workspaceId": { "type": "string", "minLength": 1 },
+    "occurredAt": {
+      "type": "string",
+      "format": "date-time",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}([.][0-9]{1,9})?(Z|[+-][0-9]{2}:[0-9]{2})$"
+    },
+    "feeRegime": { "enum": ["swarm_v3", "ot_rfc27"] },
+    "payoutPct": { "enum": [0, 50, 100] },
+    "dispute": { "$ref": "#/$defs/dispute" },
+    "submissionId": { "type": "string", "minLength": 1 },
+    "scopeVersion": { "type": "integer", "minimum": 1 },
+    "scopeHash": { "$ref": "#/$defs/sha256" },
+    "workerPrincipalId": { "type": "string", "minLength": 1 },
+    "humanOwnerId": { "type": ["string", "null"], "minLength": 1 },
+    "agentId": { "type": ["string", "null"], "minLength": 1 },
+    "attemptNumber": { "type": "integer", "minimum": 1 },
+    "extraAttemptFlagged": { "type": "boolean" },
+    "deliverableHash": { "$ref": "#/$defs/sha256" },
+    "artifactManifest": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "$ref": "#/$defs/artifactManifestEntry" }
+    },
+    "evidenceRefs": {
+      "type": "array",
+      "maxItems": 32,
+      "items": {
+        "type": "string",
+        "pattern": "^(?:sha256:[0-9a-f]{64}|urn:[a-z0-9][a-z0-9-]{0,31}:[A-Za-z0-9._:/-]{1,128}|[a-z][a-z0-9_-]{1,23}_[A-Za-z0-9_-]{4,64})$",
+        "maxLength": 160
+      }
+    },
+    "locktierReceiptRoot": { "type": ["string", "null"], "pattern": "^sha256:[0-9a-f]{64}$" }
+  },
+  "$defs": {
+    "sha256": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" },
+    "artifactManifestEntry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["sha256"],
+      "properties": {
+        "sha256": { "$ref": "#/$defs/sha256" },
+        "pathHash": { "$ref": "#/$defs/sha256" },
+        "name": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$",
+          "maxLength": 128,
+          "not": { "pattern": "\\.\\." }
+        },
+        "mimeType": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9!#$&^_.+-]{0,62}/[a-z0-9][a-z0-9!#$&^_.+-]{0,62}$",
+          "maxLength": 127
+        },
+        "sizeBytes": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "dispute": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["status"],
+      "properties": {
+        "disputeId": { "type": "string", "minLength": 1 },
+        "status": {
+          "enum": [
+            "none",
+            "open",
+            "panel_review",
+            "resolved_client",
+            "resolved_worker",
+            "resolved_split"
+          ]
+        },
+        "openedAt": {
+          "type": "string",
+          "format": "date-time",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}([.][0-9]{1,9})?(Z|[+-][0-9]{2}:[0-9]{2})$"
+        },
+        "resolvedAt": {
+          "type": "string",
+          "format": "date-time",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}([.][0-9]{1,9})?(Z|[+-][0-9]{2}:[0-9]{2})$"
+        },
+        "appealReasonCode": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_]{1,63}$",
+          "maxLength": 64
+        },
+        "appealReasonHash": { "$ref": "#/$defs/sha256" },
+        "panelDecisionHash": { "$ref": "#/$defs/sha256" }
+      }
+    }
+  }
+}

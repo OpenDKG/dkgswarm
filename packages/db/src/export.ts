@@ -4,6 +4,7 @@ import type { DbHandle } from './client.js'
 /** Parents before children so a plain INSERT sequence satisfies every foreign key. */
 export const EXPORT_TABLES = [
   'workspaces',
+  'outcome_signing_keys',
   'principals',
   'principal_credentials',
   'projects',
@@ -14,6 +15,7 @@ export const EXPORT_TABLES = [
   'node_links',
   'node_revisions',
   'events',
+  'outcome_events',
   'outbox',
   'peers',
   'memory_receipts',
@@ -51,7 +53,11 @@ export const EXPORT_TABLES = [
  * deployment's master secret and workspace ids, and egress policy/consent must be re-granted explicitly on
  * a restored or migrated deployment (it comes back as the fail-closed `local_only` default). ADR-0019.
  */
-export const EXPORT_EXCLUDED_TABLES = ['workspace_ai_settings', 'module_ai_settings', 'ai_byok_keys'] as const
+export const EXPORT_EXCLUDED_TABLES = [
+  'workspace_ai_settings',
+  'module_ai_settings',
+  'ai_byok_keys'
+] as const
 
 export interface Dump {
   format: 'opendkg-export/1'

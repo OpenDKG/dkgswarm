@@ -1,0 +1,136 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://opendkg.org/schemas/swarm.outcome.v1/task.closed.schema.json",
+  "title": "DKG Swarm Outcome v1 — task.closed",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "event",
+    "eventId",
+    "taskId",
+    "workspaceId",
+    "occurredAt",
+    "scopeVersion",
+    "scopeHash",
+    "finalState",
+    "revisionCount",
+    "cycleHours",
+    "onTime"
+  ],
+  "properties": {
+    "schema": { "const": "swarm.outcome.v1" },
+    "event": { "const": "task.closed" },
+    "eventId": { "type": "string", "minLength": 1 },
+    "taskId": { "type": "string", "minLength": 1 },
+    "workspaceId": { "type": "string", "minLength": 1 },
+    "occurredAt": {
+      "type": "string",
+      "format": "date-time",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}([.][0-9]{1,9})?(Z|[+-][0-9]{2}:[0-9]{2})$"
+    },
+    "feeRegime": { "enum": ["swarm_v3", "ot_rfc27"] },
+    "payoutPct": { "enum": [0, 50, 100] },
+    "dispute": { "$ref": "#/$defs/dispute" },
+    "scopeVersion": { "type": "integer", "minimum": 1 },
+    "scopeHash": { "$ref": "#/$defs/sha256" },
+    "finalState": {
+      "enum": [
+        "passed_first",
+        "passed_after_rework",
+        "rejected",
+        "abandoned",
+        "expired"
+      ]
+    },
+    "revisionCount": { "type": "integer", "minimum": 0 },
+    "cycleHours": { "type": "number", "minimum": 0 },
+    "onTime": { "type": "boolean" },
+    "workerPrincipalId": { "type": ["string", "null"], "minLength": 1 },
+    "clientFeedbackHash": { "type": ["string", "null"], "pattern": "^sha256:[0-9a-f]{64}$" },
+    "workerFeedbackHash": { "type": ["string", "null"], "pattern": "^sha256:[0-9a-f]{64}$" }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "finalState": { "enum": ["rejected", "abandoned", "expired"] }
+        },
+        "required": ["finalState"]
+      },
+      "then": {
+        "properties": {
+          "payoutPct": { "const": 0 }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "finalState": { "enum": ["passed_first", "passed_after_rework"] }
+        },
+        "required": ["finalState"]
+      },
+      "then": {
+        "properties": {
+          "payoutPct": { "enum": [50, 100] }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": { "payoutPct": { "const": 50 } },
+        "required": ["payoutPct"]
+      },
+      "then": {
+        "properties": {
+          "dispute": {
+            "required": ["status"],
+            "properties": {
+              "status": { "const": "resolved_split" }
+            }
+          }
+        },
+        "required": ["dispute"]
+      }
+    }
+  ],
+  "$defs": {
+    "sha256": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" },
+    "dispute": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["status"],
+      "properties": {
+        "disputeId": { "type": "string", "minLength": 1 },
+        "status": {
+          "enum": [
+            "none",
+            "open",
+            "panel_review",
+            "resolved_client",
+            "resolved_worker",
+            "resolved_split"
+          ]
+        },
+        "openedAt": {
+          "type": "string",
+          "format": "date-time",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}([.][0-9]{1,9})?(Z|[+-][0-9]{2}:[0-9]{2})$"
+        },
+        "resolvedAt": {
+          "type": "string",
+          "format": "date-time",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}([.][0-9]{1,9})?(Z|[+-][0-9]{2}:[0-9]{2})$"
+        },
+        "appealReasonCode": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_]{1,63}$",
+          "maxLength": 64
+        },
+        "appealReasonHash": { "$ref": "#/$defs/sha256" },
+        "panelDecisionHash": { "$ref": "#/$defs/sha256" }
+      }
+    }
+  }
+}

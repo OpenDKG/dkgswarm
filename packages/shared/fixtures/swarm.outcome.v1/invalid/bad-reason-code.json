@@ -1,0 +1,26 @@
+{
+  "schema": "swarm.outcome.v1",
+  "event": "review.recorded",
+  "eventId": "evt_0193f1a2b3c470008000000000000092",
+  "taskId": "task_0193f1a2b3c470008000000000000001",
+  "workspaceId": "ws_0193f1a2b3c470008000000000000001",
+  "occurredAt": "2026-12-23T12:00:00Z",
+  "submissionId": "sub_0193f1a2b3c470008000000000000001",
+  "scopeVersion": 1,
+  "scopeHash": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+  "deliverableHash": "sha256:2222222222222222222222222222222222222222222222222222222222222222",
+  "reviewerId": "prn_reviewer_1",
+  "reviewerKind": "human",
+  "verdict": "rework",
+  "scopeGate": "pass",
+  "qualityGrade": 3,
+  "checks": [
+    {
+      "id": "C1",
+      "status": "fail",
+      "reasonCode": "Contact alice@example.com for details"
+    }
+  ],
+  "confidence": 0.9,
+  "reportHash": "sha256:4444444444444444444444444444444444444444444444444444444444444444"
+}

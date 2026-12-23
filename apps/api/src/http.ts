@@ -13,6 +13,7 @@ import type {
   NodeStore,
   NotebookStore,
   NoteStore,
+  OutcomeStore,
   PrincipalRow,
   ProposalStore,
   TaskStore,
@@ -47,6 +48,7 @@ export interface ApiOptions {
   readonly tasks: TaskStore
   readonly github: GithubStore
   readonly ledger: LedgerStore
+  readonly outcomes?: OutcomeStore
   readonly notes?: NoteStore
   readonly noteEnricher?: NoteEnricher
   readonly llmProvider?: LlmProvider | null

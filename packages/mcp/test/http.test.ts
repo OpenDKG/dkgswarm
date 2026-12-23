@@ -86,7 +86,7 @@ describe('handleMcpHttpRequest', () => {
     const listed = await postMcp({ jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} })
     expect(listed.status).toBe(200)
     const tools = (listed.body.result as { tools: Array<{ name: string }> }).tools
-    expect(tools.length).toBe(30)
+    expect(tools.length).toBe(32)
     expect(tools.map((t) => t.name)).toContain('workspace_context')
 
     const called = await postMcp({
