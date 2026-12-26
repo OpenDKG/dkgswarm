@@ -73,7 +73,7 @@ Publish your initial pinned policy (matching your live `trac-marketing` policy J
 curl -X POST https://<your-hub-domain>/api/v1/swarm/policy \
   -H "Authorization: Bearer $SWARM_ADMIN_TOKEN" \
   -H "Content-Type: application/json" \
-  --data-binary @policy-v22.json
+  --data-binary @policy-v24.json
 ```
 
 Verify readiness:
@@ -130,7 +130,7 @@ Before attaching custom domains:
 | Worker | Live URL | D1 Database | Notes |
 | --- | --- | --- | --- |
 | `dkg-swarm-relay` | `https://dkg-swarm-relay.dkgswarm.workers.dev` | `dkg-swarm-relay` | Registered graphs: `trac-marketing`, `opendkg-community`; hourly TTL cleanup cron (`23 * * * *`). |
-| `dkg-swarm-hub` | `https://dkg-swarm-hub.dkgswarm.workers.dev` | `dkg-swarm-hub` | Bound via `env.RELAY` Service Binding to `dkg-swarm-relay`; policy `v22` pinned; 15 MCP tools; cron (`*/15 * * * *`). |
-| `dkg-swarm-workspace` | `https://dkg-swarm-workspace.dkgswarm.workers.dev` | `dkg-swarm-workspace` | Rebranded **DKG Swarm** SPA + D1 API (`ALLOW_PUBLIC_REGISTER=false` after first-run bootstrap); points `RELAY_URL` at `dkg-swarm-relay`. |
+| `dkg-swarm-hub` | `https://dkg-swarm-hub.dkgswarm.workers.dev` | `dkg-swarm-hub` | Bound via `env.RELAY` Service Binding to `dkg-swarm-relay`; policy `v24` target; 15 MCP tools; cron (`*/15 * * * *`). |
+| `dkg-swarm-workspace` | `https://dkg-swarm-workspace.dkgswarm.workers.dev` | `dkg-swarm-workspace` | Rebranded **DKG Swarm** SPA + D1 API (`ALLOW_PUBLIC_REGISTER=false` after first-run bootstrap); points `RELAY_URL` at `dkg-swarm-relay`; emits canonical public URLs (`https://www.dkgswarm.com/mcp` and `https://opendkg.org/dkgswarm/join`). |
 
 Admin secrets (`SWARM_DISPATCH_SECRET`, `SWARM_ADMIN_TOKEN`) are stored out-of-repo with user-only ACLs (never committed). Connect `membridged`, DKG Sidekick, or the private Admin Pipeline to these URLs, and complete first-run setup at `https://dkg-swarm-workspace.dkgswarm.workers.dev` before attaching custom domains.

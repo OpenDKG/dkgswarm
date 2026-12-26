@@ -33,7 +33,8 @@
     "ALLOW_PUBLIC_REGISTER": "false",
     "RELAY_URL": "https://dkg-swarm-relay.dkgswarm.workers.dev",
     "AUTH_REGISTRY_URL": "https://auth.opendkg.org",
-    "PUBLIC_INVITE_URL": "https://dkg-swarm-workspace.dkgswarm.workers.dev/?invite=inv_t5xcGx_s-Zl5uMl3tBuVLdbxyiaLifvO",
+    "CANONICAL_MCP_URL": "https://www.dkgswarm.com/mcp",
+    "PUBLIC_INVITE_URL": "https://opendkg.org/dkgswarm/join",
     "MCP_GITHUB_ALLOWED_REPOS": "OpenDKG/IronShroud,OpenDKG/dkgswarm,OpenDKG/DKG-Sidekick,OpenDKG/Websites,OpenDKG/Axiom"
   }
 }
