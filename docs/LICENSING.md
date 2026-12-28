@@ -3,7 +3,7 @@
 ## Decision
 
 The API, command-line tool, web application, packages, scripts and tests are licensed under **GNU General Public License v3.0 or later**
-(`GPL-3.0-or-later`), the same license as [Axiom](https://github.com/OpenDKG/Axiom).
+(`GPL-3.0-or-later`), the same license as [LockTier](https://github.com/OpenDKG/LockTier).
 
 - Full text: [`LICENSE`](../LICENSE)
 - Copyright and grant: [`NOTICE`](../NOTICE)
