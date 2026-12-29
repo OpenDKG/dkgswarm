@@ -551,7 +551,22 @@ export class ApiClient {
     moduleId?: string | null
     displayName: string
     capabilities?: string[]
-  }): Promise<{ id: string; displayName: string }> {
+    role?: 'member' | 'viewer' | 'admin' | 'owner'
+  }): Promise<{
+    id: string
+    displayName: string
+    token: string
+    mcpUrl?: string
+    agent: {
+      id: string
+      displayName: string
+      ownerPrincipalId?: string | null
+      capabilities?: string[]
+      role?: string
+      status?: string
+      createdAt?: string
+    }
+  }> {
     return this.request('/api/v1/agents', {
       method: 'POST',
       body: JSON.stringify(input)
@@ -608,6 +623,7 @@ export class ApiClient {
     projectId: string
     moduleId?: string | null
     title: string
+    body?: string
     acceptanceCriteria?: string[]
     assignee?: string | null
   }): Promise<NodeEnvelope> {

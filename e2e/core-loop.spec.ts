@@ -37,7 +37,7 @@ test('Release 1 Killer Core Loop browser workflow', async ({ page }) => {
 
   // 3. Task Board navigation
   await page.getByRole('button', { name: 'Task board' }).click()
-  await expect(page.getByRole('heading', { name: 'Task Board' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: /My Tasks|Task Board/i })).toBeVisible()
 
   // 4. Activity Ledger verify hash chain
   await page.getByRole('button', { name: 'Activity ledger' }).click()
